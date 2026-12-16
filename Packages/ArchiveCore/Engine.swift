@@ -1,0 +1,286 @@
+import CArchive
+import Foundation
+
+// Never carry thread-local state across an actor suspension.
+func withArchiveLocale<T>(_ body: () throws -> T) throws -> T {
+    guard let previous = lz_utf8_locale_enter() else { throw ArchiveIssue.encoding }
+    defer { lz_utf8_locale_leave(previous) }
+    return try body()
+}
+
+// Validate byte separators before any normalization or filesystem operation.
+func checkedPath(_ text: String) throws -> String {
+    let bytes = text.utf8.map { $0 == 92 ? UInt8(47) : $0 }
+    guard !bytes.contains(0), bytes.first != 47, bytes.count < 65536, !(bytes.count >= 2 && bytes[1] == 58)
+    else { throw ArchiveIssue.unsafe }
+    let parts = bytes.split(separator: 47).filter { !$0.elementsEqual([46]) }
+    guard parts.count <= 256, !parts.contains(where: { $0.elementsEqual([46, 46]) }) else {
+        throw ArchiveIssue.unsafe
+    }
+    return parts.map { String(decoding: $0, as: UTF8.self) }.joined(separator: "/")
+}
+func archiveSize(_ url: URL) throws -> Int64 {
+    let props = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+    guard props.isRegularFile == true, let size = props.fileSize else { throw ArchiveIssue.unsupported }
+    return Int64(size)
+}
+func isZIP(_ url: URL) throws -> Bool {
+    let f = try FileHandle(forReadingFrom: url)
+    defer { try? f.close() }
+    let b = try f.read(upToCount: 4) ?? Data()
+    return url.pathExtension.lowercased() == "zip" || b == Data([80, 75, 3, 4])
+        || b == Data([80, 75, 5, 6]) || b == Data([80, 75, 6, 6])
+}
+private struct PreviewExpired: Error {}
+
+private final class PreviewInput {
+    let context: OpaquePointer
+    init(seconds: Double) throws {
+        guard seconds > 0 else { throw PreviewExpired() }
+        guard let value = lz_preview_new(min(seconds, 86399)) else { throw ArchiveIssue.capacity }
+        context = value
+    }
+    var expired: Bool { lz_preview_expired(context) != 0 }
+    deinit { lz_preview_free(context) }
+}
+
+final class Reader {
+    private var previewInput: PreviewInput?
+    private let storedHandle: OpaquePointer?
+    private var handle: OpaquePointer { storedHandle! }
+    private let request: ArchiveScanRequest
+    private var largeZIP: LargeZIP?
+    private var serial = 0, raw = false, records: [ZIPRecord] = []
+    var format: String {
+        if largeZIP != nil { return "ZIP" }
+        let s = archive_format_name(handle).map { String(cString: $0) } ?? "Archive"
+        let f = archive_filter_name(handle, 0).map { String(cString: $0) } ?? "none"
+        return f == "none" ? s : (raw ? f.uppercased() : s + " · " + f)
+    }
+    init(_ request: ArchiveScanRequest, password: String? = nil, forceStreaming: Bool = false, remaining: Double? = nil) throws {
+        self.request = request
+        let zip = try isZIP(request.url)
+        if zip {
+            let dir = try ZIPDirectory(request.url, request.encoding)
+            if dir.large || forceStreaming {
+                largeZIP = try LargeZIP(dir, url: request.url, password: password)
+                storedHandle = nil
+                return
+            }
+            while let record = try dir.next() {
+                try Task.checkCancellation()
+                records.append(record)
+            }
+            records.sort { $0.offset < $1.offset }
+        }
+        let input = try remaining.map { try PreviewInput(seconds: $0) }
+        previewInput = input
+        func open(_ raw: Bool) throws -> OpaquePointer? {
+            try withArchiveLocale { try openHandle(raw) }
+        }
+        func openHandle(_ raw: Bool) throws -> OpaquePointer? {
+            guard let r = archive_read_new() else { throw ArchiveIssue.damaged }
+            archive_read_support_filter_gzip(r)
+            archive_read_support_filter_bzip2(r)
+            archive_read_support_filter_xz(r)
+            if raw {
+                archive_read_support_format_raw(r)
+            } else if zip {
+                archive_read_support_format_zip_seekable(r)
+            } else {
+                archive_read_support_format_tar(r)
+                archive_read_support_format_7zip(r)
+                archive_read_support_format_rar(r)
+                archive_read_support_format_rar5(r)
+            }
+            if let password, !password.isEmpty { archive_read_add_passphrase(r, password) }
+            let status = input.map { lz_preview_open(r, $0.context, request.url.path) }
+                ?? archive_read_open_filename(r, request.url.path, 65536)
+            if input?.expired == true {
+                archive_read_free(r)
+                throw PreviewExpired()
+            }
+            if status == 0
+                && (!raw || archive_filter_code(r, 0) > 0)
+            {
+                return r
+            }
+            archive_read_free(r)
+            return nil
+        }
+        if let r = try open(false) {
+            storedHandle = r
+        } else if !zip, ["xz", "bz2", "gz"].contains(request.url.pathExtension.lowercased()),
+            !request.url.deletingPathExtension().lastPathComponent.lowercased().hasSuffix(".tar"),
+            let r = try open(true)
+        {
+            storedHandle = r
+            raw = true
+        } else {
+            throw zip ? ArchiveIssue.damaged : ArchiveIssue.unsupported
+        }
+    }
+    deinit { if let storedHandle { archive_read_free(storedHandle) } }
+    func next() throws -> ArchiveEntry? {
+        if let largeZIP { return try largeZIP.next() }
+        return try withArchiveLocale { try readHeader() }
+    }
+    private func readHeader() throws -> ArchiveEntry? {
+        while true {
+            try Task.checkCancellation()
+            var ptr: OpaquePointer?
+            let rc = archive_read_next_header(handle, &ptr)
+            if previewInput?.expired == true { throw PreviewExpired() }
+            if rc == 1 {
+                guard records.isEmpty || serial == records.count else { throw ArchiveIssue.damaged }
+                return nil
+            }
+            guard rc == 0 || (rc == -20 && !records.isEmpty), let e = ptr else { throw failure() }
+            serial += 1
+            let kind = archive_entry_filetype(e)
+            let type: ArchiveEntryType =
+                archive_entry_hardlink(e) != nil
+                ? .other : (kind == 0o040000 ? .folder : (kind == 0o100000 ? .file : .other))
+            if !records.isEmpty {
+                guard serial <= records.count else { throw ArchiveIssue.damaged }
+                let x = records[serial - 1].entry
+                guard x.type == type || x.type == .other, type != .file || archive_entry_size(e) == x.size
+                else { throw ArchiveIssue.damaged }
+                return x
+            }
+            let data: Data
+            if raw {
+                data = Data(request.url.deletingPathExtension().lastPathComponent.utf8)
+            } else if let name = archive_entry_pathname_utf8(e) ?? archive_entry_pathname(e) {
+                data = Data(bytes: name, count: strlen(name))
+            } else {
+                throw ArchiveIssue.encoding
+            }
+            let path = try checkedPath(
+                request.encoding.decode(data, unicode: raw || String(data: data, encoding: .utf8) != nil))
+            if path.isEmpty && type == .folder { continue }
+            guard !path.isEmpty else { throw ArchiveIssue.unsafe }
+            let size = archive_entry_size_is_set(e) != 0 ? archive_entry_size(e) : nil
+            let date =
+                archive_entry_mtime_is_set(e) != 0
+                ? Date(timeIntervalSince1970: Double(archive_entry_mtime(e))) : nil
+            return .init(
+                id: UInt64(serial), path: path, rawPath: data, type: type, size: size, compressedSize: nil,
+                modifiedDate: date, isEncrypted: archive_entry_is_encrypted(e) != 0)
+        }
+    }
+    func failure() -> ArchiveIssue { Self.issue(handle, zip: !records.isEmpty) }
+    static func issue(_ handle: OpaquePointer, zip: Bool) -> ArchiveIssue {
+        let s = archive_error_string(handle).map { String(cString: $0).lowercased() } ?? ""
+        if s.contains("passphrase") || s.contains("password") || s.contains("encrypt") {
+            return zip ? .password : .unsupported
+        }
+        return s.contains("unsupported") ? .unsupported : .damaged
+    }
+    func consume(_ entry: ArchiveEntry, buffer: inout [UInt8], write: (UnsafeRawBufferPointer) throws -> Void)
+        throws
+    {
+        if let largeZIP {
+            try largeZIP.consume(entry, buffer: &buffer, write: write)
+            return
+        }
+        try Self.readData(handle, entry: entry, buffer: &buffer, zip: !records.isEmpty, write: write)
+    }
+
+    static func readData(_ handle: OpaquePointer, entry: ArchiveEntry, buffer: inout [UInt8],
+                         zip: Bool, write: (UnsafeRawBufferPointer) throws -> Void) throws {
+        var actual: Int64 = 0
+        while true {
+            try Task.checkCancellation()
+            let n = buffer.withUnsafeMutableBytes { archive_read_data(handle, $0.baseAddress, $0.count) }
+            if n == 0 { break }
+            guard n > 0, Int64(n) <= Int64.max - actual else { throw issue(handle, zip: zip) }
+            actual += Int64(n)
+            if let size = entry.size, actual > size { throw ArchiveIssue.damaged }
+            try buffer.withUnsafeBytes { try write(UnsafeRawBufferPointer(rebasing: $0[..<n])) }
+        }
+        if let size = entry.size, size != actual { throw ArchiveIssue.damaged }
+    }
+}
+
+// A pull-based stream gives the indexer backpressure, even on million-entry archives.
+private actor ScanCursor {
+    let request: ArchiveScanRequest
+    var started: Double?, summary = ArchiveSummary(), zip: ZIPDirectory?, reader: Reader?, finished = false,
+        exhausted = false, first = true, cost = 0
+    init(_ r: ArchiveScanRequest) { request = r }
+    func next() throws -> ArchiveScanEvent? { try autoreleasepool { try scanBatch() } }
+    private func partialResult() -> ArchiveScanEvent {
+        summary.partial = true
+        finished = true
+        return .finished(summary)
+    }
+    private func scanBatch() throws -> ArchiveScanEvent? {
+        if finished { return nil }
+        if started == nil {
+            started = ProcessInfo.processInfo.systemUptime
+            let snapshot = try request.snapshot ?? ArchiveSnapshot.read(request.url)
+            try snapshot.validate(request.url)
+            summary.snapshot = snapshot
+            summary.packed = try archiveSize(request.url)
+            if request.preview && request.seconds <= 0 { return partialResult() }
+            if try isZIP(request.url) {
+                zip = try ZIPDirectory(request.url, request.encoding)
+                summary.format = "ZIP"
+            } else {
+                let remaining = request.seconds - (ProcessInfo.processInfo.systemUptime - started!)
+                do {
+                    reader = try Reader(request, remaining: request.preview ? remaining : nil)
+                } catch is PreviewExpired { return partialResult() }
+            }
+        }
+        var batch = [ArchiveEntry]()
+        while !exhausted && batch.count < (first ? 200 : 500) {
+            try Task.checkCancellation()
+            let count = summary.files + summary.folders
+            if request.preview
+                && (count >= request.limit
+                    || ProcessInfo.processInfo.systemUptime - started! >= request.seconds
+                    || cost >= 8 * 1024 * 1024)
+            {
+                summary.partial = zip?.count != count
+                break
+            }
+            let entry: ArchiveEntry?
+            if let zip {
+                entry = try zip.next()?.entry
+            } else {
+                do {
+                    entry = try reader?.next()
+                } catch is PreviewExpired {
+                    summary.partial = true
+                    exhausted = true
+                    break
+                }
+                summary.format = reader?.format ?? ""
+            }
+            guard let entry else {
+                exhausted = true
+                break
+            }
+            // Budget also accounts for implied directories and their path strings.
+            let depth = entry.path.utf8.reduce(0) { $0 + ($1 == 47 ? 1 : 0) }
+            cost += (entry.rawPath.count + 128) * (1 + depth)
+            try summary.add(entry)
+            batch.append(entry)
+        }
+        first = false
+        if !batch.isEmpty { return .batch(batch) }
+        finished = true
+        zip = nil
+        reader = nil
+        try summary.snapshot?.validate(request.url)
+        return .finished(summary)
+    }
+}
+extension LibArchiveEngine {
+    public func scan(request: ArchiveScanRequest) -> AsyncThrowingStream<ArchiveScanEvent, Error> {
+        let cursor = ScanCursor(request)
+        return AsyncThrowingStream(unfolding: { try await cursor.next() })
+    }
+}

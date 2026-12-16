@@ -1,0 +1,5 @@
+LookZip 1.0.0 · Third-party notices / 第三方许可
+
+This development build uses the macOS system libraries libarchive, SQLite and zlib. These libraries ship with macOS. LookZip does not bundle the Crate or Keka applications or their code.
+
+当前开发版链接 macOS 提供的 libarchive、SQLite 和 zlib。独立编译 libarchive 时，构建脚本将附上对应源码的许可文件。

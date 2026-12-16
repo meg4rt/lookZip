@@ -1,0 +1,21 @@
+name: LookZip
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    strategy:
+      matrix:
+        engine: [system, pinned]
+    steps:
+      - uses: actions/checkout@v4
+      - if: matrix.engine == 'pinned'
+        run: XZ_INCLUDE="$(brew --prefix xz)/include" Scripts/vendor.sh
+      - run: Scripts/test.sh -c release
+        env:
+          LOOKZIP_EXPECT_ENGINE: ${{ matrix.engine }}
+      - run: bash Scripts/check-cancellation.sh
+      - run: Scripts/build.sh
+      - run: python3 Scripts/samples.py 10000 1000000
+      - run: bash -c 'source Scripts/env.sh; spm run -c release LookZipBench .build/catalog-*.zip'

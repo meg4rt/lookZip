@@ -1,0 +1,378 @@
+import CArchive
+import Foundation
+
+private actor Slots {
+    private var active = 0
+    private let limit: Int
+    private var queue = [UUID]()
+    init(_ limit: Int) { self.limit = limit }
+    func run(_ operation: @Sendable () async throws -> ArchiveResult) async throws -> ArchiveResult {
+        let id = UUID()
+        queue.append(id)
+        do {
+            while active >= limit || queue.first != id { try await Task.sleep(for: .milliseconds(50)) }
+            try Task.checkCancellation()
+        } catch {
+            queue.removeAll { $0 == id }
+            throw error
+        }
+        queue.removeFirst()
+        active += 1
+        defer { active -= 1 }
+        return try await operation()
+    }
+}
+private let writers = Slots(1)
+private let extractors = Slots(2)
+private struct Meter {
+    let start = ProcessInfo.processInfo.systemUptime, total: Int64?, notify: ProgressHandler
+    var value: Int64 = 0, last: Double = 0
+    mutating func update(_ amount: Int, _ name: String, force: Bool = false) throws {
+        try Task.checkCancellation()
+        guard amount <= Int64.max - value else { throw ArchiveIssue.damaged }
+        value += Int64(amount)
+        let now = ProcessInfo.processInfo.systemUptime
+        if force || now - last >= 0.1 {
+            last = now
+            notify(
+                .init(name: name, bytes: value, total: total, rate: Double(value) / max(0.001, now - start)))
+        }
+    }
+}
+private func freeSpace(_ url: URL) throws -> Int64 {
+    let a = try FileManager.default.attributesOfFileSystem(forPath: url.path)
+    guard let n = a[.systemFreeSize] as? NSNumber else { throw ArchiveIssue.capacity }
+    return n.int64Value
+}
+private func numbered(_ name: String, _ n: Int, folder: Bool) -> String {
+    if n == 1 { return name }
+    let ext = (name as NSString).pathExtension
+    if folder || ext.isEmpty { return "\(name) \(n)" }
+    return "\((name as NSString).deletingPathExtension) \(n).\(ext)"
+}
+// Private sibling staging, then a single exclusive rename. The destination is never removed.
+private final class Workspace {
+    let folder: URL, token = UUID().uuidString
+    private var journal: URL?
+    private var ownerFD: Int32 = -1
+    static var records: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("LookZip/Transactions")
+    }
+    init(_ parent: URL) throws {
+        folder = parent.appendingPathComponent(".lookzip-" + token, isDirectory: true)
+        guard mkdir(folder.path, 0o700) == 0 else { throw ArchiveIssue.output }
+        do {
+            let marker = folder.appendingPathComponent("owner")
+            try Data(token.utf8).write(to: marker)
+            ownerFD = open(marker.path, O_RDONLY | O_NOFOLLOW)
+            guard ownerFD >= 0, flock(ownerFD, LOCK_EX | LOCK_NB) == 0 else { throw ArchiveIssue.output }
+            try FileManager.default.createDirectory(at: Self.records, withIntermediateDirectories: true)
+            let file = Self.records.appendingPathComponent(token)
+            try Data(folder.path.utf8).write(to: file, options: .atomic)
+            journal = file
+        } catch { /* Restricted test environments may lack Application Support. */  }
+    }
+    deinit {
+        if (try? FileManager.default.removeItem(at: folder)) != nil, let journal {
+            try? FileManager.default.removeItem(at: journal)
+        }
+        if ownerFD >= 0 { close(ownerFD) }
+    }
+    func commit(_ payload: URL, name: String, directory: Bool) throws -> URL {
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/") else { throw ArchiveIssue.unsafe }
+        var n = 1
+        while true {
+            try Task.checkCancellation()
+            let dest = folder.deletingLastPathComponent().appendingPathComponent(
+                numbered(name, n, folder: directory), isDirectory: directory)
+            let rc = lz_commit(payload.path, dest.path)
+            if rc == 0 { return dest }
+            guard rc == EEXIST else { throw ArchiveIssue.output }
+            n += 1
+        }
+    }
+}
+extension LibArchiveEngine {
+    public static func cleanAbandonedTasks() {
+        let fm = FileManager.default
+        for file in (try? fm.contentsOfDirectory(at: Workspace.records, includingPropertiesForKeys: nil))
+            ?? []
+        {
+            let id = file.lastPathComponent
+            guard UUID(uuidString: id) != nil, let path = try? String(contentsOf: file, encoding: .utf8)
+            else { continue }
+            let folder = URL(fileURLWithPath: path)
+            guard folder.lastPathComponent == ".lookzip-" + id,
+                (try? folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
+                (try? String(contentsOf: folder.appendingPathComponent("owner"), encoding: .utf8)) == id
+            else { continue }
+            let fd = open(folder.appendingPathComponent("owner").path, O_RDONLY | O_NOFOLLOW)
+            guard fd >= 0 else { continue }
+            defer { close(fd) }
+            guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { continue }
+            if (try? fm.removeItem(at: folder)) != nil { try? fm.removeItem(at: file) }
+        }
+    }
+    public func extract(request r: ExtractionRequest, progress: @escaping ProgressHandler = { _ in })
+        async throws -> ArchiveResult
+    {
+        try await extractors.run { try await self.unpack(r, progress) }
+    }
+    private func unpack(_ r: ExtractionRequest, _ progress: @escaping ProgressHandler) async throws
+        -> ArchiveResult
+    {
+        let source = r.source.url
+        let original = try r.source.snapshot ?? ArchiveSnapshot.read(source)
+        try original.validate(source)
+        let packed = original.size
+        var report = ArchiveSummary()
+        var matches = 0
+        for try await event in scan(request: .init(source, encoding: r.source.encoding, snapshot: original)) {
+            if case .batch(let batch) = event {
+                for e in batch where r.includes(e) {
+                    try report.add(e)
+                    matches += 1
+                }
+            }
+        }
+        if matches == 0 && r.ids != nil { throw ArchiveIssue.invalidSelection }
+        if report.encrypted, try !isZIP(source) { throw ArchiveIssue.unsupported }
+        if report.encrypted && (r.password ?? "").isEmpty { throw ArchiveIssue.password }
+        let threshold: Int64 = 20 * 1024 * 1024 * 1024
+        if !r.allowLarge
+            && (report.bytes > threshold
+                || (report.bytes > 100 * 1024 * 1024 && report.bytes / max(packed, 1) > 500))
+        {
+            throw ArchiveIssue.excessive
+        }
+        guard try freeSpace(r.destination) >= report.bytes else { throw ArchiveIssue.capacity }
+        return try autoreleasepool {
+            try extractEntries(
+                r, progress, source: source, original: original, report: report,
+                expected: matches, threshold: threshold)
+        }
+    }
+    private func extractEntries(
+        _ r: ExtractionRequest, _ progress: @escaping ProgressHandler, source: URL,
+        original: ArchiveSnapshot, report: ArchiveSummary, expected: Int, threshold: Int64
+    ) throws -> ArchiveResult {
+        var matches = expected
+        let work = try Workspace(r.destination)
+        let payload = work.folder.appendingPathComponent("result", isDirectory: true)
+        try FileManager.default.createDirectory(at: payload, withIntermediateDirectories: false)
+        try original.validate(source)
+        let reader = try Reader(r.source, password: r.password)
+        var meter = Meter(total: report.unknown ? nil : report.bytes, notify: progress)
+        var buffer = [UInt8](repeating: 0, count: 1 << 20)
+        var skipped = 0
+        var renamed = 0
+        var checkAt: Int64 = 0
+        while let entry = try autoreleasepool(invoking: { try reader.next() }) {
+            guard r.includes(entry) else { continue }
+            matches -= 1
+            guard entry.type != .other else {
+                skipped += 1
+                continue
+            }
+            let path = try checkedPath(entry.path)
+            if path.isEmpty && entry.folder { continue }
+            guard !path.isEmpty else { throw ArchiveIssue.unsafe }
+            try autoreleasepool {
+                var target = payload.appendingPathComponent(path)
+                if entry.folder {
+                    try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+                    return
+                }
+                let parent = target.deletingLastPathComponent()
+                try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+                var n = 1
+                var fd: Int32
+                repeat {
+                    target = parent.appendingPathComponent(numbered(entry.name, n, folder: false))
+                    fd = open(target.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+                    if fd < 0 {
+                        guard errno == EEXIST else { throw ArchiveIssue.output }
+                        try Task.checkCancellation()
+                    }
+                    n += 1
+                } while fd < 0
+                if n > 2 { renamed += 1 }
+                let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+                try reader.consume(entry, buffer: &buffer) { part in
+                    try meter.update(part.count, entry.name)
+                    if !r.allowLarge && meter.value > threshold { throw ArchiveIssue.excessive }
+                    if meter.value >= checkAt {
+                        guard try freeSpace(payload) >= Int64(part.count) else { throw ArchiveIssue.capacity }
+                        checkAt = meter.value &+ (8 << 20)
+                    }
+                    try file.write(contentsOf: part)
+                }
+                try file.close()
+                if let date = entry.modifiedDate {
+                    try? FileManager.default.setAttributes(
+                        [.modificationDate: date], ofItemAtPath: target.path)
+                }
+            }
+        }
+        guard matches == 0 else { throw ArchiveIssue.changed }
+        var stem = source.deletingPathExtension()
+        if stem.pathExtension.lowercased() == "tar" { stem.deletePathExtension() }
+        try meter.update(0, "", force: true)
+        try original.validate(source)
+        return .init(
+            url: try work.commit(payload, name: stem.lastPathComponent, directory: true), skipped: skipped,
+            renamed: renamed)
+    }
+    public func create(request r: CompressionRequest, progress: @escaping ProgressHandler = { _ in })
+        async throws -> ArchiveResult
+    {
+        try await writers.run { try await self.runWriter(r, progress) }
+    }
+    private func runWriter(_ r: CompressionRequest, _ progress: @escaping ProgressHandler) async throws
+        -> ArchiveResult
+    {
+        try autoreleasepool { try withArchiveLocale { try pack(r, progress) } }
+    }
+    private func pack(_ r: CompressionRequest, _ progress: @escaping ProgressHandler) throws -> ArchiveResult
+    {
+        let dir = r.destination.deletingLastPathComponent()
+        let work = try Workspace(dir)
+        let tmp = work.folder.appendingPathComponent("archive.zip")
+        var total: Int64 = 0
+        var count = 0
+        var skipped = 0
+        var renamed = 0
+        func walk(_ body: (URL, String, Bool, Int64, Date?) throws -> Void) throws {
+            var used = Set<String>()
+            func visit(_ url: URL, _ path: String, _ depth: Int) throws {
+                try Task.checkCancellation()
+                guard depth <= 256 else { throw ArchiveIssue.unsafe }
+                if (r.filter && ArchiveEntry.junk(path))
+                    || url.lastPathComponent == work.folder.lastPathComponent
+                {
+                    return
+                }
+                let v = try url.resourceValues(forKeys: [
+                    .isSymbolicLinkKey, .isDirectoryKey, .isRegularFileKey, .fileSizeKey,
+                    .contentModificationDateKey,
+                ])
+                if v.isSymbolicLink == true || (v.isRegularFile != true && v.isDirectory != true) {
+                    skipped += 1
+                    return
+                }
+                let folder = v.isDirectory == true
+                guard try checkedPath(path) == path else { throw ArchiveIssue.unsafe }
+                try autoreleasepool {
+                    try body(
+                        url, path, folder, folder ? 0 : Int64(v.fileSize ?? 0), v.contentModificationDate)
+                }
+                if folder {
+                    for child in try FileManager.default.contentsOfDirectory(
+                        at: url, includingPropertiesForKeys: nil)
+                    { try visit(child, path + "/" + child.lastPathComponent, depth + 1) }
+                }
+            }
+            for file in r.files {
+                var name = file.lastPathComponent
+                var n = 1
+                while !used.insert(name.lowercased()).inserted {
+                    n += 1
+                    name = numbered(file.lastPathComponent, n, folder: file.hasDirectoryPath)
+                }
+                if n > 1 { renamed += 1 }
+                try visit(file, name, 0)
+            }
+        }
+        // Freeze the input manifest before opening the writer. Keep the original URL
+        // so that an atomic replacement after the last read is also detected.
+        let inputs = InputManifest()
+        try walk { url, path, folder, n, _ in
+            let stamp = try ArchiveSnapshot.read(url, follow: false)
+            guard folder || stamp.size == n else { throw ArchiveIssue.changed }
+            try inputs.record(url, as: path, stamp: stamp)
+            guard n <= Int64.max - total else { throw ArchiveIssue.capacity }
+            total += n
+            count += 1
+        }
+        guard count > 0 else { throw ArchiveIssue.empty }
+        skipped = 0
+        renamed = 0
+        var meter = Meter(total: total, notify: progress)
+        var written = 0
+        var buffer = [UInt8](repeating: 0, count: 1 << 20)
+        // Own the descriptor even if libarchive enters a fatal state and skips its close callback.
+        let outputFD = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard outputFD >= 0 else { throw ArchiveIssue.output }
+        var descriptorOpen = true
+        defer { if descriptorOpen { _ = close(outputFD) } }
+        guard let writer = archive_write_new() else { throw ArchiveIssue.output }
+        var needsClose = false
+        defer {
+            // Finish the active deflater on cancellation. The workspace discards this output.
+            // Cleanup must not replace the original cancellation or I/O error.
+            if needsClose { _ = archive_write_close(writer) }
+            archive_write_free(writer)
+        }
+        guard archive_write_set_format_zip(writer) == 0,
+            archive_write_set_options(
+                writer, "zip:compression-level=\(min(9,max(1,r.level))),zip:hdrcharset=UTF-8") == 0,
+            archive_write_open_fd(writer, outputFD) == 0
+        else { throw ArchiveIssue.output }
+        needsClose = true
+        try walk { url, path, folder, size, date in
+            let stamp = try inputs.validate(url, as: path)
+            guard let e = archive_entry_new() else { throw ArchiveIssue.output }
+            defer { archive_entry_free(e) }
+            archive_entry_set_pathname_utf8(e, path)
+            archive_entry_set_filetype(e, folder ? 0o040000 : 0o100000)
+            archive_entry_set_size(e, size)
+            archive_entry_set_perm(e, folder ? 0o755 : 0o644)
+            if let date { archive_entry_set_mtime(e, Int(date.timeIntervalSince1970), 0) }
+            guard archive_write_header(writer, e) == 0 else { throw ArchiveIssue.output }
+            if !folder {
+                let fd = open(url.path, O_RDONLY | O_NOFOLLOW)
+                guard fd >= 0 else { throw ArchiveIssue.changed }
+                let input = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+                defer { try? input.close() }
+                try stamp.validate(fileDescriptor: fd)
+                var left = size
+                while true {
+                    try Task.checkCancellation()
+                    let bytes = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
+                    if bytes < 0 && errno == EINTR { continue }
+                    if bytes == 0 { break }
+                    guard bytes > 0, left >= bytes else { throw ArchiveIssue.changed }
+                    guard
+                        buffer.withUnsafeBytes({ archive_write_data(writer, $0.baseAddress, bytes) }) == bytes
+                    else { throw ArchiveIssue.output }
+                    left -= Int64(bytes)
+                    try meter.update(bytes, path)
+                }
+                guard left == 0 else { throw ArchiveIssue.changed }
+                try stamp.validate(fileDescriptor: fd)
+            }
+            guard archive_write_finish_entry(writer) == 0 else { throw ArchiveIssue.output }
+            written += 1
+        }
+        guard written == count, meter.value == total else { throw ArchiveIssue.changed }
+        needsClose = false
+        guard archive_write_close(writer) == 0 else { throw ArchiveIssue.output }
+        descriptorOpen = false
+        guard close(outputFD) == 0 else { throw ArchiveIssue.output }
+        try meter.update(0, tr("正在校验…", "Verifying…"), force: true)
+        let verify = try Reader(.init(tmp))
+        var checked = 0
+        while try autoreleasepool(invoking: { () throws -> Bool in
+            guard let e = try verify.next() else { return false }
+            checked += 1
+            if r.verify && e.type == .file { try verify.consume(e, buffer: &buffer) { _ in } }
+            return true
+        }) {}
+        guard checked == count else { throw ArchiveIssue.damaged }
+        try inputs.validateAll()
+        return .init(
+            url: try work.commit(tmp, name: r.destination.lastPathComponent, directory: false),
+            skipped: skipped, renamed: renamed)
+    }
+}

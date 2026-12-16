@@ -1,0 +1,1 @@
+module CArchive [system] { header "include/CArchive.h" export * }

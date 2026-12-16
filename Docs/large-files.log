@@ -1,0 +1,10 @@
+libarchive 3.7.4
+large-5GiB.zip ZIP 1 partial false sqlite false first 1.73 ms total 1.74 ms RSS 7.59 MiB
+extract RSS MiB 9.671875
+roundtrip RSS MiB 9.671875
+extract (s) 4.34858500957489 create+verify (s) 9.703284978866577
+libarchive 3.7.4
+large-20GiB.zip ZIP 1 partial false sqlite false first 2.39 ms total 2.41 ms RSS 7.56 MiB
+extract RSS MiB 10.15625
+roundtrip RSS MiB 10.15625
+extract (s) 75.3108880519867 create+verify (s) 40.312832951545715

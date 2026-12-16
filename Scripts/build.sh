@@ -1,0 +1,44 @@
+#!/bin/bash
+set -euo pipefail
+source "$(dirname "$0")/env.sh"
+app="$PWD/.build/LookZip.app"
+ql="$app/Contents/PlugIns/LookZipPreview.appex"
+mkdir -p "$app/Contents/"{MacOS,Resources} "$ql/Contents/MacOS"
+arches=(arm64 x86_64)
+if [[ ${1:-} == --native ]];then arches=("$(uname -m)");fi
+bins=(); extensions=()
+for arch in "${arches[@]}";do
+  args=(-c release --triple "$arch-apple-macosx14.0")
+  spm build "${args[@]}"
+  bin=$(spm build "${args[@]}" --show-bin-path)
+  for executable in LookZip LookZipPreview LookZipBench; do
+    deps=$(otool -L "$bin/$executable")
+    if grep -Eq '^[[:space:]]+(/opt/homebrew/|/usr/local/)' <<<"$deps"; then
+      echo "Unexpected third-party dependency in $executable ($arch)" >&2
+      exit 1
+    fi
+    if [[ $engine == pinned-* ]] && grep -Eq '/libarchive[^/]*\.dylib' <<<"$deps"; then
+      echo "System libarchive linked in pinned build of $executable ($arch)" >&2
+      exit 1
+    fi
+  done
+  mkdir -p ".build/$arch"
+  cp "$bin/LookZipBench" ".build/$arch/LookZipBench"
+  bins+=("$bin/LookZip");extensions+=("$bin/LookZipPreview")
+done
+lipo -create "${bins[@]}" -output "$app/Contents/MacOS/LookZip"
+lipo -create "${extensions[@]}" -output "$ql/Contents/MacOS/LookZipPreview"
+cp LookZip/Info.plist "$app/Contents/"
+cp LookZipPreview/Info.plist "$ql/Contents/"
+cp LookZip/Resources/* "$app/Contents/Resources/"
+if [[ $engine == pinned-* ]]; then
+  [[ -s Vendor/Licenses/libarchive.txt ]]
+  cp Vendor/Licenses/libarchive.txt "$app/Contents/Resources/Licenses.txt"
+fi
+identity=${DEVELOPER_ID:--}
+sign=(--force --sign "$identity" --options runtime)
+if [[ "$identity" != '-' ]];then sign+=(--timestamp);fi
+codesign "${sign[@]}" --entitlements LookZipPreview/LookZipPreview.entitlements "$ql"
+codesign "${sign[@]}" "$app"
+codesign --verify --deep --strict --verbose=2 "$app"
+for item in "$app/Contents/MacOS/LookZip" "$ql/Contents/MacOS/LookZipPreview";do for slice in "${arches[@]}";do [[ " $(lipo -archs "$item") " == *" $slice "* ]];done; lipo -info "$item";done
