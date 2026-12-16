@@ -23,11 +23,15 @@ import UniformTypeIdentifiers
     @Published private(set) var pageNumber = 0
     @Published private(set) var hasNext = false
     @Published private(set) var paging = false
-    let files = ListingView(.files), sidebar = ListingView(.sidebar), engine = LibArchiveEngine(deflate64: SevenZipProcessRunner.bundled())
+    let files = ListingView(.files), sidebar = ListingView(.sidebar), engine: LibArchiveEngine = {
+        let helper = SevenZipProcessRunner.bundled()
+        return LibArchiveEngine(deflate64: helper, protectedDecoder: helper)
+    }()
+    private var transferID = UUID()
     private var index = ArchiveIndex(), scan: Task<Void, Never>?, search: Task<Void, Never>?,
         operation: Task<Void, Never>?, order = ListingSort.name, ascending = true
-    init() {
-        LibArchiveEngine.cleanAbandonedTasks()
+    init(cleanAbandoned: Bool = true) {
+        if cleanAbandoned { LibArchiveEngine.cleanAbandonedTasks() }
         sidebar.onSelect = { [weak self] rows in if let item = rows.first { self?.go(item.path) } }
         files.onSelect = { [weak self] rows in self?.selection = rows }
         files.onOpen = { [weak self] e in if e.folder { self?.go(e.path) } }
@@ -40,10 +44,21 @@ import UniformTypeIdentifiers
     func close() {
         scan?.cancel()
         search?.cancel()
+        scan = nil
+        search = nil
+        transferID = UUID()
+        operation?.cancel()
+        operation = nil
+        running = false
+        progress = nil
+        status = ""
+        errorText = ""
+        summary = ArchiveSummary()
+        parent = ""
+        query = ""
         pageNumber = 0
         hasNext = false
         paging = false
-        operation?.cancel()
         index = ArchiveIndex()
         files.reset()
         sidebar.reset()
@@ -54,7 +69,7 @@ import UniformTypeIdentifiers
     func receive(_ urls: [URL]) {
         guard !running else { return }
         if urls.count == 1, let url = urls.first,
-            engine.capabilities.read.contains(url.pathExtension.lowercased()), !url.hasDirectoryPath
+            (engine.capabilities.read.contains(url.pathExtension.lowercased()) || url.lastPathComponent.lowercased().contains(".7z.")), !url.hasDirectoryPath
         {
             open(url)
         } else {
@@ -72,41 +87,53 @@ import UniformTypeIdentifiers
         close()
         source = url
         loading = true
-        status = ""
-        errorText = ""
-        summary = ArchiveSummary()
-        parent = ""
-        query = ""
         if !reload { encoding = .automatic }
-        let request = ArchiveScanRequest(url, encoding: encoding)
-        let db = index
+        let selectedEncoding = encoding
         scan = Task {
-            do {
-                var seen = 0
-                for try await event in engine.scan(request: request) {
-                    try Task.checkCancellation()
-                    switch event {
-                    case .batch(let batch):
-                        try await db.insert(batch)
-                        seen += batch.count
-                        if seen == 200 || seen % 25000 < batch.count {
-                            status = tr("已读取 \(seen) 项", "Read \(seen) items")
-                        }
-                    case .finished(let s):
-                        let folders = await db.directories()
+            var password: String?
+            while !Task.isCancelled {
+                let db = ArchiveIndex()
+                index = db
+                let request = ArchiveScanRequest(url, encoding: selectedEncoding, directoryPassword: password)
+                do {
+                    var seen = 0
+                    for try await event in engine.scan(request: request) {
                         try Task.checkCancellation()
-                        summary = s
-                        sidebar.append(folders, showJunk: showJunk)
-                        status = ""
-                        loading = false
-                        refresh()
+                        switch event {
+                        case .batch(let batch):
+                            try await db.insert(batch)
+                            try Task.checkCancellation()
+                            seen += batch.count
+                            if seen == 200 || seen % 25000 < batch.count {
+                                status = tr("已读取 \(seen) 项", "Read \(seen) items")
+                            }
+                        case .finished(let s):
+                            let folders = await db.directories()
+                            try Task.checkCancellation()
+                            summary = s
+                            sidebar.append(folders, showJunk: showJunk)
+                            status = ""
+                            loading = false
+                            refresh()
+                        }
                     }
-                }
-            } catch is CancellationError {} catch {
-                if !Task.isCancelled {
-                    loading = false
-                    status = ""
-                    errorText = error.localizedDescription
+                    return
+                } catch ArchiveIssue.password {
+                    guard !Task.isCancelled else { return }
+                    let value = askPassword(opening: true, retry: password != nil)
+                    guard !Task.isCancelled else { return }
+                    guard let value, !value.isEmpty else {
+                        close()
+                        return
+                    }
+                    password = value
+                } catch is CancellationError { return } catch {
+                    if !Task.isCancelled {
+                        loading = false
+                        status = ""
+                        errorText = error.localizedDescription
+                    }
+                    return
                 }
             }
         }
@@ -177,13 +204,18 @@ import UniformTypeIdentifiers
             try await engine.create(request: r, progress: callback)
         }
     }
-    func askPassword() -> String? {
+    func askPassword(opening: Bool = false, retry: Bool = false) -> String? {
         let alert = NSAlert()
-        alert.messageText = tr("输入 ZIP 密码", "Enter ZIP password")
+        alert.messageText = retry ? tr("密码不正确，请重试", "Incorrect password. Try again.")
+            : tr("输入压缩包密码", "Enter archive password")
+        if opening {
+            alert.informativeText = tr("此压缩包的目录已加密。解压时需要再次输入密码。",
+                                       "The directory is encrypted. You will be asked again when extracting.")
+        }
         let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
         alert.accessoryView = field
         alert.window.initialFirstResponder = field
-        alert.addButton(withTitle: tr("解压", "Extract"))
+        alert.addButton(withTitle: opening ? tr("打开", "Open") : tr("解压", "Extract"))
         alert.addButton(withTitle: tr("取消", "Cancel"))
         return alert.runModal() == .alertFirstButtonReturn ? field.stringValue : nil
     }
@@ -209,7 +241,7 @@ import UniformTypeIdentifiers
                             request, to: folder, ids: ids, folders: folders, password: password,
                             allowLarge: large), progress: callback)
                 } catch ArchiveIssue.password {
-                    guard let value = self.askPassword(), !value.isEmpty else { throw CancellationError() }
+                    guard !Task.isCancelled, let value = self.askPassword(retry: password != nil), !value.isEmpty else { throw CancellationError() }
                     password = value
                 } catch ArchiveIssue.excessive {
                     let a = NSAlert()
@@ -230,14 +262,25 @@ import UniformTypeIdentifiers
         running = true
         progress = nil
         status = title
+        let id = UUID()
+        transferID = id
         operation = Task { [self] in
             defer {
-                running = false
-                progress = nil
-                operation = nil
+                if transferID == id {
+                    transferID = UUID()
+                    running = false
+                    progress = nil
+                    operation = nil
+                }
             }
             do {
-                let result = try await action { [weak self] p in Task { @MainActor in self?.progress = p } }
+                let result = try await action { [weak self] p in
+                    Task { @MainActor in
+                        guard self?.transferID == id else { return }
+                        self?.progress = p
+                    }
+                }
+                guard transferID == id else { return }
                 status = tr("已完成", "Completed") + " · " + result.url.lastPathComponent
                 if result.skipped + result.renamed > 0 {
                     let a = NSAlert()
@@ -250,7 +293,10 @@ import UniformTypeIdentifiers
                 if !UserDefaults.standard.bool(forKey: "noReveal") {
                     NSWorkspace.shared.activateFileViewerSelecting([result.url])
                 }
-            } catch is CancellationError { status = tr("已取消", "Cancelled") } catch {
+            } catch is CancellationError {
+                if transferID == id { status = tr("已取消", "Cancelled") }
+            } catch {
+                guard transferID == id else { return }
                 status = ""
                 NSAlert(error: error).runModal()
             }

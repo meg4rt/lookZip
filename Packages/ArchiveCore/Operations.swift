@@ -123,12 +123,15 @@ extension LibArchiveEngine {
         -> ArchiveResult
     {
         let source = r.source.url
-        let original = try r.source.snapshot ?? ArchiveSnapshot.read(source)
+        let original = try r.source.snapshot ?? (protectedDecoder == nil ? ArchiveSnapshot.read(source) : ArchiveSnapshot.archive(source))
         try original.validate(source)
-        let packed = original.size
+        let packed = try original.packedBytes
         var report = ArchiveSummary()
         var matches = 0
-        for try await event in scan(request: .init(source, encoding: r.source.encoding, snapshot: original)) {
+        let scanRequest = ArchiveScanRequest(source, encoding: r.source.encoding, snapshot: original,
+                                             directoryPassword: r.password)
+        let cursor = ScanCursor(scanRequest, helper: protectedDecoder)
+        while let event = try await cursor.next() {
             if case .batch(let batch) = event {
                 for e in batch where r.includes(e) {
                     try report.add(e)
@@ -136,8 +139,9 @@ extension LibArchiveEngine {
                 }
             }
         }
+        let catalog = await cursor.catalog
         if matches == 0 && r.ids != nil { throw ArchiveIssue.invalidSelection }
-        if report.encrypted, try !isZIP(source) { throw ArchiveIssue.unsupported }
+        if report.encrypted, catalog == nil, try !isZIP(source) { throw ArchiveIssue.unsupported }
         if report.encrypted && (r.password ?? "").isEmpty { throw ArchiveIssue.password }
         let threshold: Int64 = 20 * 1024 * 1024 * 1024
         if !r.allowLarge
@@ -150,19 +154,27 @@ extension LibArchiveEngine {
         return try autoreleasepool {
             try extractEntries(
                 r, progress, source: source, original: original, report: report,
-                expected: matches, threshold: threshold)
+                expected: matches, threshold: threshold, catalog: catalog)
         }
     }
     private func extractEntries(
         _ r: ExtractionRequest, _ progress: @escaping ProgressHandler, source: URL,
-        original: ArchiveSnapshot, report: ArchiveSummary, expected: Int, threshold: Int64
+        original: ArchiveSnapshot, report: ArchiveSummary, expected: Int, threshold: Int64, catalog: ProtectedCatalog?
     ) throws -> ArchiveResult {
         var matches = expected
         let work = try Workspace(r.destination)
         let payload = work.folder.appendingPathComponent("result", isDirectory: true)
         try FileManager.default.createDirectory(at: payload, withIntermediateDirectories: false)
         try original.validate(source)
-        let reader = try Reader(r.source, password: r.password)
+        let reader = catalog == nil ? try Reader(r.source, password: r.password) : nil
+        var position = 0
+        func nextEntry() throws -> ArchiveEntry? {
+            guard let catalog else { return try reader?.next() }
+            try Task.checkCancellation()
+            guard position < catalog.items.count else { return nil }
+            defer { position += 1 }
+            return catalog.items[position].entry
+        }
         let pending = deflate64.map {
             Deflate64Batch(source: source, workspace: work.folder, decoder: $0, password: r.password)
         }
@@ -180,7 +192,16 @@ extension LibArchiveEngine {
             }
             try file.write(contentsOf: part)
         }
-        while let entry = try autoreleasepool(invoking: { try reader.next() }) {
+        var targets: [(ProtectedCatalog.Item, URL)] = []
+        var argumentBytes = 0
+        func flushTargets() throws {
+            guard !targets.isEmpty else { return }
+            guard let catalog, let protectedDecoder else { throw ArchiveIssue.helperUnavailable }
+            try catalog.flush(targets, from: source, password: r.password, decoder: protectedDecoder, write: write)
+            targets.removeAll(keepingCapacity: true)
+            argumentBytes = 0
+        }
+        while let entry = try autoreleasepool(invoking: { try nextEntry() }) {
             guard r.includes(entry) else { continue }
             matches -= 1
             guard entry.type != .other else {
@@ -211,15 +232,27 @@ extension LibArchiveEngine {
                 } while fd < 0
                 if n > 2 { renamed += 1 }
                 let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-                if let member = try reader.deferredRecord() {
+                if let catalog {
+                    try file.close()
+                    let item = catalog.items[position - 1]
+                    let cost = item.name.utf8.count + 1
+                    if item.crc == nil || targets.count >= 256 || argumentBytes + cost > 64 << 10 {
+                        try flushTargets()
+                    }
+                    targets.append((item, target))
+                    argumentBytes += cost
+                    if item.crc == nil { try flushTargets() }
+                    return
+                } else if let reader, let member = try reader.deferredRecord() {
                     try file.close()
                     guard let pending else { throw ArchiveIssue.helperUnavailable }
                     if pending.shouldFlush(before: member) { try pending.flush(write) }
                     try pending.enqueue(member, target: target)
                     if pending.full { try pending.flush(write) }
                     return
-                }
-                try reader.consume(entry, buffer: &buffer) { try write(file, $0, entry.name) }
+                } else if let reader {
+                    try reader.consume(entry, buffer: &buffer) { try write(file, $0, entry.name) }
+                } else { throw ArchiveIssue.changed }
                 try file.close()
                 if let date = entry.modifiedDate {
                     try? FileManager.default.setAttributes(
@@ -227,9 +260,14 @@ extension LibArchiveEngine {
                 }
             }
         }
+        try flushTargets()
         try pending?.flush(write)
         guard matches == 0 else { throw ArchiveIssue.changed }
         var stem = source.deletingPathExtension()
+        if original.isMultipart {
+            if catalog?.format == .splitSevenZip { stem.deletePathExtension() }
+            else if stem.pathExtension.lowercased().hasPrefix("part") { stem.deletePathExtension() }
+        }
         if stem.pathExtension.lowercased() == "tar" { stem.deletePathExtension() }
         try meter.update(0, "", force: true)
         try original.validate(source)

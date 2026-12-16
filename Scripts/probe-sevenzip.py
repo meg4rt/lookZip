@@ -69,7 +69,10 @@ def main():
     parser.add_argument("arm64", type=Path)
     parser.add_argument("x86_64", type=Path)
     parser.add_argument("--stage", type=Path, help="Stage the verified Universal 2 helper for local testing")
+    parser.add_argument("--identity", help="Signing identity supplied by the LookZip build")
     args = parser.parse_args()
+    if args.stage and not args.identity:
+        parser.error("--stage requires --identity")
     binaries = []
     with tempfile.TemporaryDirectory(prefix="lookzip-7zz-") as scratch:
         root = Path(scratch)
@@ -84,7 +87,7 @@ def main():
             output = args.stage / "7zz"
             subprocess.run(["/usr/bin/lipo", "-create", *binaries, "-output", output], check=True)
             output.chmod(0o755)
-            subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime", output], check=True)
+            subprocess.run(["/usr/bin/codesign", "--force", "--sign", args.identity, "--options", "runtime", output], check=True)
             subprocess.run(["/usr/bin/codesign", "--verify", "--strict", output], check=True)
             for binary in binaries:
                 license_file = binary.parent / "License.txt"

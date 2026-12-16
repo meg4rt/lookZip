@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 
 /// App-only adapter. No PATH lookup, shell, helper-managed output paths, or command-line passwords.
-public struct SevenZipProcessRunner: Deflate64Decoder {
+public struct SevenZipProcessRunner: Deflate64Decoder, ProtectedArchiveDecoder {
     private let executable: URL
     private let timeout: TimeInterval
 
@@ -37,11 +37,58 @@ public struct SevenZipProcessRunner: Deflate64Decoder {
                 password: password, maximum: maximum, write: write)
     }
 
+    public func readDirectory(_ url: URL, format: ProtectedFormat, password: String?,
+                              receive: (UnsafeRawBufferPointer) throws -> Void) throws {
+        var prefix = Data()
+        let prompt = Data("\nEnter password:".utf8)
+        do {
+            try run(["l", "-t" + format.rawValue, "-slt", "-ba", "-bd", "-sccUTF-8", "--", url.path],
+                    password: password, maximum: 8 << 20) { bytes in
+                if password == nil && prefix.count < prompt.count {
+                    prefix.append(contentsOf: bytes.prefix(prompt.count - prefix.count))
+                }
+                try receive(bytes)
+            }
+        } catch ArchiveIssue.helperFailure where password == nil && prefix == prompt {
+            throw ArchiveIssue.password
+        } catch ArchiveIssue.damaged where format == .rar || format == .rar5 {
+            if try reportsMissingVolume(url, format: format.rawValue, password: password) {
+                throw ArchiveIssue.missingVolume
+            }
+            throw ArchiveIssue.damaged
+        }
+    }
+
+    public func extractMembers(_ names: [String], from url: URL, format: ProtectedFormat,
+                              password: String?, size: Int64,
+                              write: (UnsafeRawBufferPointer) throws -> Void) throws {
+        guard !names.isEmpty, names.allSatisfy({ !$0.isEmpty && !$0.utf8.contains(0) }) else {
+            throw ArchiveIssue.ambiguousMember
+        }
+        try run(["x", "-t" + format.rawValue, "-so", "-bd", "-spd", "-ssc", "-mmt=1", "--", url.path] + names,
+                password: password, maximum: size, write: write)
+    }
+
     func listing(archive: URL, format: String, password: String?) throws -> Data {
+        guard let kind = ProtectedFormat(rawValue: format) else { throw ArchiveIssue.unsupported }
         var bytes = Data()
-        try run(["l", "-t" + format, "-slt", "-ba", "-bd", "-sccUTF-8", "--", archive.path],
-                password: password, maximum: 8 << 20) { bytes.append(contentsOf: $0) }
+        try readDirectory(archive, format: kind, password: password) { bytes.append(contentsOf: $0) }
         return bytes
+    }
+
+    private func reportsMissingVolume(_ url: URL, format: String, password: String?) throws -> Bool {
+        var header = Data()
+        do {
+            try run(["l", "-t" + format, "-slt", "-bd", "-bso2", "-sccUTF-8", "--", url.path],
+                    password: password, maximum: 64 << 10) { header.append(contentsOf: $0) }
+        } catch is CancellationError { throw CancellationError() }
+        catch ArchiveIssue.missingVolume { return true }
+        catch ArchiveIssue.damaged {}
+        catch ArchiveIssue.helperLimit {}
+        catch { return false }
+        let text = String(decoding: header, as: UTF8.self)
+        return text.components(separatedBy: "\n----------\n")[0].split(separator: "\n")
+            .contains { $0.hasPrefix("ERROR = Missing volume : ") }
     }
 
     // Called on the extraction worker. Drain both pipes on the same thread so writes
@@ -129,6 +176,9 @@ public struct SevenZipProcessRunner: Deflate64Decoder {
         let reason = String(decoding: errorText, as: UTF8.self).lowercased()
         if reason.contains("wrong password") || reason.contains("password is incorrect") {
             throw ArchiveIssue.password
+        }
+        if reason.contains("missing volume") || reason.contains("cannot find volume") {
+            throw ArchiveIssue.missingVolume
         }
         if reason.contains("unsupported method") { throw ArchiveIssue.unsupported }
         if child.terminationStatus == 2 { throw ArchiveIssue.damaged }

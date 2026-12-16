@@ -6,15 +6,19 @@ public func tr(_ zh: String, _ en: String) -> String {
 }
 public enum ArchiveIssue: Error, LocalizedError, Equatable {
     case damaged, password, unsupported, unsafe, capacity, excessive, changed, encoding, index, empty, output,
-        invalidSelection, helperUnavailable, helperTimeout, helperFailure, helperLimit, invalidPassphrase
+        invalidSelection, helperUnavailable, helperTimeout, helperFailure, helperLimit, invalidPassphrase, encryptedDirectory, ambiguousMember, missingVolume, openFirstVolume
     public var errorDescription: String? {
         switch self {
         case .damaged: tr("压缩包损坏、不完整或校验失败。", "The archive is incomplete or failed verification.")
-        case .password: tr("需要正确的 ZIP 密码。", "Enter the correct ZIP password.")
+        case .password: tr("请输入正确的压缩包密码。", "Enter the correct archive password.")
+        case .encryptedDirectory: tr("目录已加密，请使用支持此格式的 LookZip 主应用打开。", "Encrypted directory. Open in LookZip with a compatible helper.")
+        case .ambiguousMember: tr("此压缩包的条目无法按名称唯一识别。", "Archive members cannot be identified uniquely by name.")
+        case .openFirstVolume: tr("请从第一个分卷打开压缩包。", "Open the first archive volume.")
+        case .missingVolume: tr("分卷不完整或不可用，请检查所有分卷。", "Missing or unavailable archive volumes.")
         case .unsupported:
             tr(
-                "无法读取此格式或加密方式。暂不支持加密 RAR、7z 和分卷包。",
-                "Unsupported format or encryption. Encrypted RAR, 7z and split archives are unsupported.")
+                "当前引擎无法读取此压缩格式或加密方式。",
+                "Unsupported archive format or encryption method.")
         case .unsafe: tr("条目路径无效，已停止解压。", "Extraction stopped due to an invalid path.")
         case .capacity: tr("可用磁盘空间不足。", "Not enough free disk space.")
         case .excessive: tr("预计解压大小或压缩比过高，是否继续？", "Large output or high compression ratio. Continue?")
@@ -100,11 +104,13 @@ public struct ArchiveEntry: Sendable, Identifiable, Codable, Hashable {
 }
 public struct ArchiveScanRequest: Sendable {
     public let snapshot: ArchiveSnapshot?
+    let directoryPassword: String?
     public let url: URL, encoding: FilenameEncoding, preview: Bool, limit: Int, seconds: Double
     public init(
         _ url: URL, encoding: FilenameEncoding = .automatic, preview: Bool = false, limit: Int = 10000,
-        seconds: Double = 3, snapshot: ArchiveSnapshot? = nil
+        seconds: Double = 3, snapshot: ArchiveSnapshot? = nil, directoryPassword: String? = nil
     ) {
+        self.directoryPassword = preview ? nil : directoryPassword
         self.snapshot = snapshot
         self.url = url
         self.encoding = encoding
@@ -183,7 +189,11 @@ public protocol Deflate64Decoder: Sendable {
 
 public struct LibArchiveEngine: ArchiveEngine {
     let deflate64: (any Deflate64Decoder)?
-    public init(deflate64: (any Deflate64Decoder)? = nil) { self.deflate64 = deflate64 }
+    let protectedDecoder: (any ProtectedArchiveDecoder)?
+    public init(deflate64: (any Deflate64Decoder)? = nil, protectedDecoder: (any ProtectedArchiveDecoder)? = nil) {
+        self.deflate64 = deflate64
+        self.protectedDecoder = protectedDecoder
+    }
     public var capabilities: ArchiveCapabilities {
         .init(
             read: ["zip", "rar", "7z", "tar", "tgz", "gz", "bz2", "xz", "txz", "tbz", "tbz2"], write: ["zip"])

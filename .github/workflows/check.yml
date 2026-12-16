@@ -16,6 +16,7 @@ jobs:
         env:
           LOOKZIP_EXPECT_ENGINE: ${{ matrix.engine }}
       - run: bash Scripts/check-cancellation.sh
-      - run: Scripts/build.sh
+      - run: bash Scripts/check-catalog.sh
+      - run: LOOKZIP_SIGNING=adhoc Scripts/build.sh
       - run: python3 Scripts/samples.py 10000 1000000
       - run: bash -c 'source Scripts/env.sh; spm run -c release LookZipBench .build/catalog-*.zip'

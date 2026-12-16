@@ -8,6 +8,7 @@ public struct ArchiveSnapshot: Equatable, Sendable, Codable {
     private let inode: ino_t
     private let mode: mode_t
     let size: Int64
+    private var volumes: [String: ArchiveSnapshot]?
     private let modified, modifiedNS, changed, changedNS: Int
 
     private init(_ info: stat) {
@@ -31,8 +32,64 @@ public struct ArchiveSnapshot: Equatable, Sendable, Codable {
         return Self(info)
     }
 
+    var isMultipart: Bool { volumes != nil }
+
+    var packedBytes: Int64 {
+        get throws {
+            guard let volumes else { return size }
+            return try volumes.values.reduce(0) { sum, item in
+                guard item.size >= 0, item.size <= Int64.max - sum else { throw ArchiveIssue.capacity }
+                return sum + item.size
+            }
+        }
+    }
+
+    static func archive(_ url: URL) throws -> Self {
+        var result = try read(url)
+        let name = url.lastPathComponent
+        let lower = name.lowercased()
+        guard lower.contains(".7z.") || lower.hasSuffix(".rar") else { return result }
+        let pattern = #"(?i)^(.+\.7z\.)([0-9]{3,6})$|^(.+\.part)([0-9]{1,6})\.rar$"#
+        let regex = try NSRegularExpression(pattern: pattern)
+        func parts(_ value: String) -> (String, String)? {
+            let string = value as NSString
+            guard let m = regex.firstMatch(in: value, range: NSRange(location: 0, length: string.length))
+            else { return nil }
+            let start = m.range(at: 1).location == NSNotFound ? 3 : 1
+            return (string.substring(with: m.range(at: start)), string.substring(with: m.range(at: start + 1)))
+        }
+        guard let (prefix, number) = parts(name) else { return result }
+        // A single archive can legitimately be named "photos.part1.rar".
+        let rar = lower.hasSuffix(".rar")
+        let hasVolumeFlag = rar ? try VolumeHeader.rarFlag(url) : nil
+        if hasVolumeFlag == false { return result }
+        let first = Int(number) == 1
+        if !first && (!rar || hasVolumeFlag == true) { throw ArchiveIssue.openFirstVolume }
+        let parent = url.deletingLastPathComponent()
+        var members = [String: ArchiveSnapshot]()
+        var indices = Set<Int>()
+        for filename in try FileManager.default.contentsOfDirectory(atPath: parent.path) {
+            try Task.checkCancellation()
+            guard let (stem, digits) = parts(filename), stem == prefix, let n = Int(digits) else { continue }
+            guard n > 0, digits == String(format: "%0*d", Int32(number.count), Int32(n)),
+                  indices.insert(n).inserted else { throw ArchiveIssue.missingVolume }
+            let item = try read(parent.appendingPathComponent(filename), follow: false)
+            guard item.mode & 0o170000 == 0o100000 else { throw ArchiveIssue.unsafe }
+            members[filename] = item
+        }
+        // RAR5 can conceal its main header. Let the reader inspect a lone
+        // encrypted file before reporting a missing sibling.
+        if rar && hasVolumeFlag == nil && indices.count == 1 { return result }
+        guard first else { throw ArchiveIssue.openFirstVolume }
+        guard indices.count >= 2, indices.max() == indices.count else { throw ArchiveIssue.missingVolume }
+        result.volumes = members
+        if !rar { try VolumeHeader.checkSplitLength(url, available: result.packedBytes) }
+        return result
+    }
+
     func validate(_ url: URL, follow: Bool = true) throws {
-        guard try Self.read(url, follow: follow) == self else { throw ArchiveIssue.changed }
+        let observed = try isMultipart ? Self.archive(url) : Self.read(url, follow: follow)
+        guard observed == self else { throw ArchiveIssue.changed }
     }
 
     func validate(fileDescriptor fd: Int32) throws {

@@ -9,6 +9,8 @@ if [[ $mode == --release ]];then
   name=LookZip-${version}-universal
 elif [[ $mode == --local ]];then name=LookZip-${version}-dev-universal
 else exit 2;fi
+if [[ $mode == --release ]]; then export LOOKZIP_SIGNING=distribution; fi
+source Scripts/signing.sh
 Scripts/build.sh
 if [[ $mode == --release ]];then
   for binary in .build/LookZip.app/Contents/MacOS/LookZip .build/LookZip.app/Contents/PlugIns/LookZipPreview.appex/Contents/MacOS/LookZipPreview;do
@@ -17,14 +19,19 @@ if [[ $mode == --release ]];then
 fi
 mkdir -p Release
 stage=$(mktemp -d "$PWD/.build/package.XXXXXX")
-ditto .build/LookZip.app "$stage/LookZip.app"
+trap 'rm -rf "$stage"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+ditto --norsrc --noextattr .build/LookZip.app "$stage/LookZip.app"
 ln -s /Applications "$stage/Applications"
 dmg="Release/$name.dmg"
-hdiutil makehybrid -hfs -hfs-volume-name LookZip -o "$stage.dmg" "$stage"
-hdiutil convert "$stage.dmg" -format UDZO -o "$dmg" -ov
+hdiutil create -fs HFS+ -format UDZO -volname LookZip -srcfolder "$stage" -ov "$dmg"
 if [[ $mode == --local ]];then
   ditto -c -k --keepParent --norsrc .build/LookZip.app "Release/$name.zip"
   unzip -tq "Release/$name.zip"
+  codesign --force --sign "$identity" --identifier app.lookzip.mac.dev.dmg "$dmg"
+  codesign --verify --strict "$dmg"
 fi
 if [[ $mode == --release ]];then
   codesign --force --timestamp --sign "$DEVELOPER_ID" "$dmg"

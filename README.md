@@ -34,7 +34,7 @@ Encrypted RAR and 7z, split archives, Deflate64 extraction, and encrypted ZIP cr
 2. Open the DMG and drag **LookZip.app** into **Applications**. For the ZIP, unpack it and move the app to the same folder.
 3. Launch LookZip once. In Finder, select a ZIP and press **Space**. Look for the expandable directory tree. You can also use **Open With → LookZip**.
 
-Developer packages use an ad hoc signature and have not been notarized by Apple. If macOS blocks a downloaded build, use the local build instructions below and keep macOS security settings enabled.
+Local builds default to Apple Development signing. To build without a certificate, run `export LOOKZIP_SIGNING=adhoc` in the build shell. Developer packages are not notarized by Apple. If macOS blocks a downloaded build, use the local build instructions below and keep macOS security settings enabled.
 
 ### Quick Look tips
 

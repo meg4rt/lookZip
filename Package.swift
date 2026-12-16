@@ -16,5 +16,5 @@ let package = Package(
             linkerSettings: [.unsafeFlags(["-Xlinker", "-e", "-Xlinker", "_NSExtensionMain"])]),
         .executableTarget(
             name: "LookZipBench", dependencies: [core], path: "Benchmarks", sources: ["Bench.swift"]),
-        .testTarget(name: "LookZipTests", dependencies: [core, ui, helper], path: "Tests"),
+        .testTarget(name: "LookZipTests", dependencies: [core, ui, helper, "LookZip", "LookZipPreview"], path: "Tests"),
     ])

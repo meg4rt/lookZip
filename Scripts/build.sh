@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
+source Scripts/signing.sh
 app="$PWD/.build/LookZip.app"
 ql="$app/Contents/PlugIns/LookZipPreview.appex"
 mkdir -p "$app/Contents/"{MacOS,Resources} "$ql/Contents/MacOS"
@@ -35,9 +36,6 @@ if [[ $engine == pinned-* ]]; then
   [[ -s Vendor/Licenses/libarchive.txt ]]
   cp Vendor/Licenses/libarchive.txt "$app/Contents/Resources/Licenses.txt"
 fi
-identity=${DEVELOPER_ID:--}
-sign=(--force --sign "$identity" --options runtime)
-if [[ "$identity" != '-' ]];then sign+=(--timestamp);fi
 codesign "${sign[@]}" --entitlements LookZipPreview/LookZipPreview.entitlements "$ql"
 codesign "${sign[@]}" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"

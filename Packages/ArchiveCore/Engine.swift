@@ -1,4 +1,5 @@
 import CArchive
+import CryptoKit
 import Foundation
 
 // Never carry thread-local state across an actor suspension.
@@ -180,7 +181,7 @@ final class Reader {
     static func issue(_ handle: OpaquePointer, zip: Bool) -> ArchiveIssue {
         let s = archive_error_string(handle).map { String(cString: $0).lowercased() } ?? ""
         if s.contains("passphrase") || s.contains("password") || s.contains("encrypt") {
-            return zip ? .password : .unsupported
+            return zip ? .password : .encryptedDirectory
         }
         return s.contains("unsupported") ? .unsupported : .damaged
     }
@@ -215,11 +216,38 @@ final class Reader {
 }
 
 // A pull-based stream gives the indexer backpressure, even on million-entry archives.
-private actor ScanCursor {
+actor ScanCursor {
     let request: ArchiveScanRequest
-    var started: Double?, summary = ArchiveSummary(), zip: ZIPDirectory?, reader: Reader?, finished = false,
+    private var started: Double?, summary = ArchiveSummary(), zip: ZIPDirectory?, reader: Reader?, finished = false,
         exhausted = false, first = true, cost = 0
-    init(_ r: ArchiveScanRequest) { request = r }
+    let helper: (any ProtectedArchiveDecoder)?
+    private(set) var catalog: ProtectedCatalog?
+    private var prefixDigest = SHA256()
+    private func hashEntry(_ entry: ArchiveEntry, into digest: inout SHA256) {
+        digest.update(data: Data(entry.path.precomposedStringWithCanonicalMapping.utf8))
+        digest.update(data: Data([0, entry.folder ? 1 : 0]))
+    }
+    private func activateHelper(_ format: ProtectedFormat, decoder: any ProtectedArchiveDecoder) throws {
+        try summary.snapshot?.validate(request.url)
+        let bound = ArchiveScanRequest(request.url, encoding: request.encoding, snapshot: summary.snapshot,
+                                       directoryPassword: request.directoryPassword)
+        let loaded = try ProtectedCatalog.open(bound, format: format, decoder: decoder)
+        guard loaded.items.count >= position else { throw ArchiveIssue.changed }
+        if position > 0 {
+            var digest = SHA256()
+            for item in loaded.items.prefix(position) { hashEntry(item.entry, into: &digest) }
+            guard digest.finalize() == prefixDigest.finalize() else { throw ArchiveIssue.ambiguousMember }
+        }
+        reader = nil
+        catalog = loaded
+        summary.format = format.label
+        summary.encrypted = loaded.items.contains { $0.encrypted } || request.directoryPassword != nil
+    }
+    private var position = 0
+    init(_ r: ArchiveScanRequest, helper: (any ProtectedArchiveDecoder)?) {
+        request = r
+        self.helper = r.preview ? nil : helper
+    }
     func next() throws -> ArchiveScanEvent? { try autoreleasepool { try scanBatch() } }
     private func partialResult() -> ArchiveScanEvent {
         summary.partial = true
@@ -230,12 +258,16 @@ private actor ScanCursor {
         if finished { return nil }
         if started == nil {
             started = ProcessInfo.processInfo.systemUptime
-            let snapshot = try request.snapshot ?? ArchiveSnapshot.read(request.url)
+            let snapshot = try request.snapshot ?? (helper == nil ? ArchiveSnapshot.read(request.url) : ArchiveSnapshot.archive(request.url))
             try snapshot.validate(request.url)
             summary.snapshot = snapshot
-            summary.packed = try archiveSize(request.url)
+            summary.packed = try snapshot.isMultipart ? snapshot.packedBytes : archiveSize(request.url)
             if request.preview && request.seconds <= 0 { return partialResult() }
-            if try isZIP(request.url) {
+            if snapshot.isMultipart, let helper {
+                guard let kind = try ProtectedFormat.detect(request.url) else { throw ArchiveIssue.unsupported }
+                let format: ProtectedFormat = kind == .sevenZip ? .splitSevenZip : kind
+                try activateHelper(format, decoder: helper)
+            } else if try isZIP(request.url) {
                 zip = try ZIPDirectory(request.url, request.encoding)
                 summary.format = "ZIP"
             } else {
@@ -258,11 +290,30 @@ private actor ScanCursor {
                 break
             }
             let entry: ArchiveEntry?
-            if let zip {
+            if let catalog {
+                entry = position < catalog.items.count ? catalog.items[position].entry : nil
+                position += 1
+            } else if let zip {
                 entry = try zip.next()?.entry
             } else {
                 do {
-                    entry = try reader?.next()
+                    let candidate = try reader?.next()
+                    if let helper, candidate?.isEncrypted == true,
+                       let format = try ProtectedFormat.detect(request.url) {
+                        try activateHelper(format, decoder: helper)
+                        continue
+                    }
+                    if let candidate, helper != nil {
+                        hashEntry(candidate, into: &prefixDigest)
+                        position += 1
+                    }
+                    entry = candidate
+                } catch ArchiveIssue.encryptedDirectory {
+                    guard let helper, let format = try ProtectedFormat.detect(request.url)
+                    else { throw ArchiveIssue.encryptedDirectory }
+                    guard request.directoryPassword != nil else { throw ArchiveIssue.password }
+                    try activateHelper(format, decoder: helper)
+                    continue
                 } catch is PreviewExpired {
                     summary.partial = true
                     exhausted = true
@@ -291,7 +342,7 @@ private actor ScanCursor {
 }
 extension LibArchiveEngine {
     public func scan(request: ArchiveScanRequest) -> AsyncThrowingStream<ArchiveScanEvent, Error> {
-        let cursor = ScanCursor(request)
+        let cursor = ScanCursor(request, helper: protectedDecoder)
         return AsyncThrowingStream(unfolding: { try await cursor.next() })
     }
 }
