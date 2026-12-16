@@ -11,7 +11,7 @@ import SwiftUI
                 .onDisappear { model.close() }
         }.defaultSize(width: 960, height: 620).commands {
             CommandGroup(replacing: .newItem) {
-                Button(tr("新建 ZIP…", "New ZIP…")) { model.chooseInputs() }.keyboardShortcut("n").disabled(
+                Button(tr("新建压缩包…", "New Archive…")) { model.chooseInputs() }.keyboardShortcut("n").disabled(
                     model.running)
                 Button(tr("打开…", "Open…")) { model.choose() }.keyboardShortcut("o").disabled(model.running)
             }
@@ -28,6 +28,14 @@ import SwiftUI
         Settings { SettingsView(model: model) }
     }
 }
+// A Finder drop can target an inactive window. Keep the sheet attached to that
+// window even when another app or the Settings window is currently active.
+private struct WindowAnchor: NSViewRepresentable {
+    let view: NSView
+    func makeNSView(context: Context) -> NSView { view }
+    func updateNSView(_ view: NSView, context: Context) {}
+}
+
 struct HostedList: NSViewRepresentable {
     let list: ListingView
     func makeNSView(context: Context) -> ListingView { list }
@@ -111,7 +119,7 @@ struct Content: View {
                 Button {
                     model.chooseInputs()
                 } label: {
-                    Label(tr("新建 ZIP", "New ZIP"), systemImage: "plus.square")
+                    Label(tr("新建压缩包", "New Archive"), systemImage: "plus.square")
                 }.disabled(model.running)
                 if model.source != nil {
                     Button {
@@ -137,10 +145,9 @@ struct Content: View {
             if let url = model.source, !model.loading { model.open(url, reload: true) }
         }
         .onChange(of: model.showJunk) { if let url = model.source { model.open(url, reload: true) } }
+        .background(WindowAnchor(view: model.windowAnchor).allowsHitTesting(false))
         .dropDestination(for: URL.self) { urls, _ in
-            guard !urls.isEmpty, !model.running else { return false }
             model.receive(urls)
-            return true
         } isTargeted: {
             model.drop = $0
         }
@@ -161,7 +168,7 @@ struct Content: View {
                 .foregroundStyle(.secondary)
             VStack(spacing: 9) {
                 Image(systemName: "arrow.down.doc").font(.title2).foregroundStyle(Color.accentColor)
-                Text(tr("拖入压缩包以打开，或拖入文件创建 ZIP", "Drop an archive to open it, or files to create a ZIP"))
+                Text(tr("拖入压缩包以打开，或拖入文件创建压缩包", "Drop an archive to open it, or files to create an archive"))
                 Text("ZIP   ·   RAR   ·   7z   ·   TAR   ·   GZ   ·   XZ").font(.caption).foregroundStyle(
                     .secondary)
             }.frame(width: 425, height: 115).background(
@@ -171,7 +178,7 @@ struct Content: View {
                     .secondary.opacity(0.4), style: StrokeStyle(lineWidth: 1.3, dash: [6, 4])))
             HStack(spacing: 14) {
                 Button(tr("打开压缩包…", "Open Archive…")) { model.choose() }.buttonStyle(.borderedProminent)
-                Button(tr("新建 ZIP…", "New ZIP…")) { model.chooseInputs() }
+                Button(tr("新建压缩包…", "New Archive…")) { model.chooseInputs() }
             }.controlSize(.large)
             if !model.status.isEmpty { Text(model.status).foregroundStyle(.secondary) }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)

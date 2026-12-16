@@ -1,0 +1,116 @@
+import AppKit
+import Testing
+
+@testable import ArchiveCore
+@testable import LookZip
+
+@MainActor @Test func creationAccessoryLayout() throws {
+    let panel = NSSavePanel()
+    panel.nameFieldStringValue = "sample.zip"
+    let options = CreationOptions(panel: panel, enableSevenZip: true)
+    defer { options.detach() }
+    let accessory = try #require(panel.accessoryView)
+
+    func check(_ state: String, _ controls: [NSControl]) throws {
+        panel.contentView?.layoutSubtreeIfNeeded()
+        accessory.layoutSubtreeIfNeeded()
+        var previous: NSRect?
+        for control in controls {
+            try #require(control.isDescendant(of: accessory), "\(state) missing \(control)")
+            #expect(!control.isHiddenOrHasHiddenAncestor)
+            let rect = control.convert(control.bounds, to: accessory)
+            #expect(rect.height >= 14)
+            #expect(rect.width > 30)
+            #expect(rect.minX >= 16)
+            #expect(rect.maxX <= accessory.bounds.width - 16)
+            #expect(rect.minY >= 8 && rect.maxY <= accessory.bounds.height - 8,
+                    "\(state) control \(rect) in \(accessory.bounds)")
+            if let previous { #expect(!previous.intersects(rect)) }
+            previous = rect
+        }
+    }
+
+    // Send the bound action synchronously without spinning a nested click animation.
+    func toggle(_ button: NSButton) throws {
+        button.state = button.state == .on ? .off : .on
+        try #require(button.sendAction(button.action, to: button.target))
+    }
+
+    let common: [NSControl] = [options.format, options.level, options.filter, options.verify, options.encrypt]
+    try check("zip", common)
+    let zipHeight = accessory.frame.height
+    let target = URL(fileURLWithPath: "/tmp/sample.zip")
+    let fields: [NSControl] = [options.password, options.confirmation]
+    try toggle(options.encrypt)
+    try check("aes", common + [options.zipMethod] + fields + [options.notice])
+    #expect(!options.encryptNames.isDescendant(of: accessory))
+    #expect(throws: ArchiveIssue.invalidPassphrase) { try options.panel(panel, validate: target) }
+    options.password.stringValue = "example"
+    options.confirmation.stringValue = "example"
+    try options.panel(panel, validate: target)
+    let aes = options.request([], target: target)
+    #expect(aes.password == "example" && aes.zipEncryption == .aes256 && !aes.encryptFilenames)
+    options.zipMethod.selectItem(at: 1)
+    options.update()
+    try check("legacy", common + [options.zipMethod] + fields + [options.notice])
+    #expect(options.notice.stringValue.contains("ZipCrypto"))
+    #expect(options.request([], target: target).zipEncryption == .zipCrypto)
+    try toggle(options.encrypt)
+    #expect(options.zipMethod.indexOfSelectedItem == 0)
+    #expect(options.request([], target: target).password == nil)
+    options.format.selectItem(at: 1)
+    options.update()
+    let seven = common
+    try check("seven", seven)
+    let sevenHeight = accessory.frame.height
+    #expect(sevenHeight > zipHeight)
+    #expect(options.encrypt.isEnabled)
+    #expect(!options.password.isDescendant(of: accessory))
+    try toggle(options.encrypt)
+    #expect(options.encrypt.state == .on)
+    try check("encrypted", seven + [options.encryptNames] + fields)
+    #expect(options.request([], target: target).encryptFilenames)
+    #expect(!options.zipMethod.isDescendant(of: accessory))
+    try toggle(options.encryptNames)
+    try check("visible", seven + [options.encryptNames] + fields + [options.notice])
+    #expect(!options.request([], target: target).encryptFilenames)
+    #expect(accessory.frame.height > sevenHeight)
+    options.password.stringValue = "test"
+    options.confirmation.stringValue = "test"
+    try toggle(options.encrypt)
+    #expect(options.password.stringValue.isEmpty && options.confirmation.stringValue.isEmpty)
+    try check("unchecked", seven)
+    #expect(accessory.frame.height == sevenHeight)
+    #expect(!options.confirmation.isDescendant(of: accessory))
+    options.format.selectItem(at: 0)
+    options.update()
+    try check("zip-again", common)
+    #expect(accessory.frame.height == zipHeight)
+}
+
+@MainActor @Test func creationAccessoryLayoutWithoutHelper() throws {
+    let panel = NSSavePanel()
+    let options = CreationOptions(panel: panel, enableSevenZip: false)
+    defer { options.detach() }
+    #expect(options.format.numberOfItems == 1)
+    options.encrypt.state = .on
+    options.update()
+    let view = try #require(panel.accessoryView)
+    #expect(options.zipMethod.isDescendant(of: view))
+    #expect(options.password.isDescendant(of: view))
+    #expect(!options.encryptNames.isDescendant(of: view))
+}
+
+@MainActor @Test func creationAccessoryLayoutCleanup() throws {
+    let panel = NSSavePanel()
+    let options = CreationOptions(panel: panel, enableSevenZip: true)
+    options.encrypt.state = .on
+    options.update()
+    options.password.stringValue = "sample"
+    options.confirmation.stringValue = "sample"
+    options.detach()
+    #expect(panel.accessoryView == nil)
+    #expect(panel.delegate == nil)
+    #expect(options.password.stringValue.isEmpty && options.confirmation.stringValue.isEmpty)
+    options.detach()
+}

@@ -7,14 +7,24 @@ source Scripts/signing.sh
 stage=$(mktemp -d "$PWD/.build/sevenzip.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 python3 Scripts/probe-sevenzip.py "$1" "$2" --stage "$stage" --identity "$identity"
-LOOKZIP_TEST_7ZZ="$stage/7zz" Scripts/test.sh -c release
-LOOKZIP_TEST_7ZZ="$stage/7zz" LOOKZIP_HELPER_RESOURCES=1 Scripts/test.sh -c release --filter isolatedHelperResourceAudit
+# Keep AppKit save panels out of the long-running test process. SwiftPM can
+# exit successfully before Swift Testing finishes when a panel is torn down.
+run_experiment_tests() {
+  LOOKZIP_TEST_7ZZ="$stage/7zz" Scripts/test.sh -c release "$@" 2>&1 | tee "$stage/test.log"
+  grep -Eq 'Test run with [1-9][0-9]* tests? .*passed' "$stage/test.log" || {
+    echo "Swift Testing did not report a completed run." >&2
+    return 1
+  }
+}
+panel_tests='createSevenZipPanel|creationAccessoryLayout'
+run_experiment_tests --skip "$panel_tests"
+run_experiment_tests --filter "$panel_tests"
+LOOKZIP_HELPER_RESOURCES=1 run_experiment_tests --filter isolatedHelperResourceAudit
 Scripts/build.sh
 app="$stage/LookZip.app"
 ditto .build/LookZip.app "$app"
 for info in "$app/Contents/Info.plist" "$app/Contents/PlugIns/LookZipPreview.appex/Contents/Info.plist"; do
-  plutil -replace CFBundleShortVersionString -string 1.0.6 "$info"
-  plutil -replace CFBundleVersion -string 7 "$info"
+  plutil -replace CFBundleVersion -string 15 "$info"
 done
 codesign "${sign[@]}" --entitlements LookZipPreview/LookZipPreview.entitlements "$app/Contents/PlugIns/LookZipPreview.appex"
 plutil -insert LookZipExperimental7zz -bool YES "$app/Contents/Info.plist"

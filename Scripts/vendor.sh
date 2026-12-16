@@ -17,6 +17,8 @@ work=$(mktemp -d "$PWD/.build/vendor.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 tar -xf "$root/$file" -C "$work"
 src="$work/libarchive-$version"
+# Patch only the verified, freshly extracted source tree.
+(cd "$src" && patch -f -F 0 -p1 < "$root/zip-cleanup.patch")
 sdk=$(xcrun --sdk macosx --show-sdk-path)
 xz=${XZ_INCLUDE:-/opt/homebrew/opt/xz/include}
 [[ -f "$xz/lzma.h" ]] || { echo 'Set XZ_INCLUDE to the xz headers directory';exit 1; }

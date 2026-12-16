@@ -18,6 +18,7 @@ extension Data {
     }
 }
 struct ZIPRecord {
+    let encryption: ZIPEncryption?
     let entry: ArchiveEntry, offset: Int, method: Int, flags: Int, crc: UInt32?, dosTime: UInt32
 }
 final class ZIPDirectory {
@@ -92,6 +93,8 @@ final class ZIPDirectory {
         var offset = try header.long(42)
         var crc: UInt32? = UInt32(try header.long(16))
         let method = try header.word(10)
+        var encryption: ZIPEncryption?
+        if flags & 0x41 == 1 && (method == 0 || method == 8) { encryption = .zipCrypto }
         var unicode: String?
         var date: Date?
         var p = 0
@@ -113,8 +116,12 @@ final class ZIPDirectory {
                     a += 8
                 }
                 if offset == 0xffff_ffff { offset = try field.wide(a) }
-            } else if tag == 0x9901, method == 99, flags & 1 != 0, len >= 7, try field.word(0) == 2 {
-                crc = nil  // AE-2 authenticates data with an authentication code instead of a CRC.
+            } else if tag == 0x9901, method == 99, flags & 1 != 0, len >= 7 {
+                let version = try field.word(0)
+                if version == 2 { crc = nil } // AE-2 uses an authentication code instead of a CRC.
+                if (version == 1 || version == 2) && field[2] == 0x41 && field[3] == 0x45 && field[4] == 3 {
+                    encryption = .aes256
+                }
             } else if tag == 0x7075, len >= 5, field[0] == 1,
                 try field.long(1) == Int(raw.withUnsafeBytes { lz_crc($0.baseAddress, UInt32(n)) })
             {
@@ -144,6 +151,7 @@ final class ZIPDirectory {
         position += 46 + n + x + c
         sequence += 1
         return .init(
+            encryption: encryption,
             entry: .init(
                 id: UInt64(sequence), path: path, rawPath: raw, type: kind, size: Int64(size),
                 compressedSize: Int64(packed), modifiedDate: date, isEncrypted: flags & 1 != 0),

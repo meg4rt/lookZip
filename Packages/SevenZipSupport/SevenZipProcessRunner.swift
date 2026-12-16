@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 
 /// App-only adapter. No PATH lookup, shell, helper-managed output paths, or command-line passwords.
-public struct SevenZipProcessRunner: Deflate64Decoder, ProtectedArchiveDecoder {
+public struct SevenZipProcessRunner: Deflate64Decoder, ProtectedArchiveDecoder, SevenZipWriter {
     private let executable: URL
     private let timeout: TimeInterval
 
@@ -91,9 +91,38 @@ public struct SevenZipProcessRunner: Deflate64Decoder, ProtectedArchiveDecoder {
             .contains { $0.hasPrefix("ERROR = Missing volume : ") }
     }
 
-    // Called on the extraction worker. Drain both pipes on the same thread so writes
+    public func createArchive(from directory: URL, to output: URL, level: Int, password: String?,
+                              encryptFilenames: Bool, verify: Bool, verifying: () throws -> Void) throws {
+        let preset = level <= 1 ? 1 : (level >= 9 ? 9 : 5)
+        let dictionary = preset == 1 ? 2 : 8
+        var args = ["a", "-t7z", "-mx=\(preset)", "-m0=lzma2:d=\(dictionary)m", "-mmt=2",
+                    "-ms=64m", "-bd", "-bso0", "-spd", "-sccUTF-8"]
+        if password != nil { args += ["-p", encryptFilenames ? "-mhe=on" : "-mhe=off"] }
+        // The private input directory contains only validated relative paths.
+        args += ["--", output.path, "."]
+        try run(args, password: password, maximum: 4096, directory: directory,
+                confirm: password != nil, writing: true) { _ in }
+        try verifying()
+        if encryptFilenames {
+            // Even empty archives must challenge a reader before revealing names.
+            do {
+                try readDirectory(output, format: .sevenZip, password: nil) { _ in }
+                throw ArchiveIssue.output
+            } catch ArchiveIssue.password {}
+        }
+        if verify {
+            try run(["t", "-t7z", "-bd", "-bso0", "-mmt=1", "--", output.path],
+                    password: password, maximum: 4096) { _ in }
+        } else if password == nil {
+            try run(["l", "-t7z", "-ba", "-bd", "-sccUTF-8", "--", output.path],
+                    password: password, maximum: Int64.max) { _ in }
+        }
+    }
+
+    // Called on the archive worker. Drain both pipes on the same thread so writes
     // preserve ordering and backpressure, including errors thrown by the destination.
     func run(_ arguments: [String], password: String?, maximum: Int64,
+             directory: URL? = nil, confirm: Bool = false, writing: Bool = false,
              write: (UnsafeRawBufferPointer) throws -> Void) throws {
         try Task.checkCancellation()
         guard FileManager.default.isExecutableFile(atPath: executable.path) else {
@@ -110,19 +139,18 @@ public struct SevenZipProcessRunner: Deflate64Decoder, ProtectedArchiveDecoder {
         child.executableURL = executable
         child.arguments = arguments
         child.environment = ["LC_ALL": "en_US.UTF-8", "LANG": "en_US.UTF-8", "PATH": "/usr/bin:/bin"]
-        child.currentDirectoryURL = URL(fileURLWithPath: "/")
+        child.currentDirectoryURL = directory ?? URL(fileURLWithPath: "/")
         child.standardInput = input
         child.standardOutput = output
         child.standardError = diagnostics
-        // Queue at most PIPE_BUF bytes before launch. No EPIPE race for short-lived helpers.
+        // Queue up to two short lines before launch, avoiding EPIPE on early exit.
         if let password {
-            guard password.utf8.count < 512,
-                  !password.utf8.contains(where: { $0 == 0 || $0 == 10 || $0 == 13 })
-            else { throw ArchiveIssue.invalidPassphrase }
+            try CompressionRequest.validatePassword(password)
             var line = Data(password.utf8)
             line.append(10)
             defer { line.resetBytes(in: 0..<line.count) }
             try input.fileHandleForWriting.write(contentsOf: line)
+            if confirm { try input.fileHandleForWriting.write(contentsOf: line) }
         }
         try input.fileHandleForWriting.close()
         var streams = [output, diagnostics].map {
@@ -134,7 +162,8 @@ public struct SevenZipProcessRunner: Deflate64Decoder, ProtectedArchiveDecoder {
                 throw ArchiveIssue.helperFailure
             }
         }
-        let deadline = ProcessInfo.processInfo.systemUptime + timeout
+        let budget = writing || arguments.first == "t" ? max(timeout, 3600) : timeout
+        let deadline = ProcessInfo.processInfo.systemUptime + budget
         do { try child.run() } catch { throw ArchiveIssue.helperUnavailable }
         defer {
             if child.isRunning {
@@ -181,6 +210,8 @@ public struct SevenZipProcessRunner: Deflate64Decoder, ProtectedArchiveDecoder {
             throw ArchiveIssue.missingVolume
         }
         if reason.contains("unsupported method") { throw ArchiveIssue.unsupported }
+        if reason.contains("no space left on device") { throw ArchiveIssue.capacity }
+        if writing { throw ArchiveIssue.output }
         if child.terminationStatus == 2 { throw ArchiveIssue.damaged }
         throw ArchiveIssue.helperFailure
     }

@@ -4,7 +4,7 @@
 
 LookZip is a native macOS archive manager. Select an archive in Finder and press **Space** to inspect its directory tree with Quick Look. Open it in LookZip to search for a file, extract one folder, or unpack the entire archive. You can also create and verify ZIP files.
 
-**1.0.4 developer preview** · macOS 14+ · Apple Silicon and Intel · English and Simplified Chinese
+**1.0.11 developer preview** · macOS 14+ · Apple Silicon and Intel · English and Simplified Chinese
 
 > The app and preview extension build for both architectures. Testing so far covers Apple Silicon and selected x86_64 commands under Rosetta. Physical Intel Macs, older macOS releases, and Finder integration still need end-to-end verification.
 
@@ -16,17 +16,25 @@ LookZip is a native macOS archive manager. Select an archive in Finder and press
 - **Keep existing files.** Extraction uses a private staging folder. LookZip checks paths, skips links and special files, and adds a number to conflicting names. It checks for source changes and commits the output only after the task succeeds.
 - **Create a ZIP locally.** Choose Fast, Normal, or Best compression. Filtering macOS metadata and reading back the entire ZIP for verification are enabled by default. All archive processing runs on your Mac.
 
-## Format support
+## Format support in the standard build
 
 | Format | Browse and extract | Create |
 |---|---|---|
 | ZIP and ZIP64 | Yes | Yes |
-| ZipCrypto and AES ZIP | Enter the password in the app | No |
+| ZipCrypto and AES ZIP | Enter the password in the app | AES-256 or ZipCrypto |
 | RAR, RAR5, 7z | Common unencrypted archives | No |
 | TAR, TAR.GZ / TGZ, TAR.BZ2, TAR.XZ | Yes | No |
 | GZ, BZ2, XZ | Single compressed file | No |
 
-Encrypted RAR and 7z, split archives, Deflate64 extraction, and encrypted ZIP creation are outside this build. Support for individual compression methods varies. LookZip skips links and does not preserve all macOS permissions, ACLs, or extended attributes. Use it for documents and data rather than full system backups.
+To protect a ZIP, press **⌘N**, select the files, then turn on **Encrypt with password** in the save panel. AES-256 is the default. Use ZipCrypto only for older apps because it offers weak protection. Both modes leave file and folder names visible. Include at least one nonempty file.
+
+Encrypted RAR and 7z, split archives, and Deflate64 extraction are outside the standard build. Support for individual compression methods varies. LookZip skips links and does not preserve all macOS permissions, ACLs, or extended attributes. Use it for documents and data rather than full system backups.
+
+### Local 1.0.11 experiment
+
+The [7zz test build](Docs/构建发布指南.md#本地-7zz-试验版) adds Deflate64 extraction, encrypted RAR and 7z reading, and selected split archives in the app. Press **⌘N**, select the inputs, then choose **7z** in the save panel. Turn on **Encrypt with password**. **Encrypt filenames** is selected by default and can be turned off. ZIP remains the default. Quick Look runs without 7zz.
+
+**Allow space for the original data plus the archive.** Even with encryption enabled, LookZip temporarily copies the inputs in plaintext to a private folder on the destination volume. It removes the copy after compression or during error and cancellation cleanup. An interrupted process can leave temporary files behind.
 
 ## Install
 
@@ -89,7 +97,7 @@ Scripts/build.sh
 Scripts/check.sh
 ~~~
 
-`Scripts/vendor.sh` downloads the pinned source, verifies its SHA-256, and builds a static library for arm64 and x86_64. For offline builds, place `libarchive-3.8.11.tar.xz` in `Vendor/libarchive/` first. SwiftPM picks up `Vendor/libarchive/liblookarchive.a` when present. The app is written to `.build/LookZip.app`.
+`Scripts/vendor.sh` downloads the pinned source, verifies its SHA-256, applies the ZIP cleanup patch, and builds a static library for arm64 and x86_64. For offline builds, place `libarchive-3.8.11.tar.xz` in `Vendor/libarchive/` first. SwiftPM picks up `Vendor/libarchive/liblookarchive.a` when present. The app is written to `.build/LookZip.app`.
 
 ### Test and package
 
@@ -119,4 +127,4 @@ The detailed engineering notes are in Chinese. See the [roadmap](Docs/项目开�
 
 When [reporting a problem](https://github.com/meg4rt/lookZip/issues), include your macOS version, chip, LookZip version, archive format, and the steps to reproduce it. For a preview problem, mention whether the same file opens in the app. Share only non-sensitive samples and omit passwords.
 
-See the [third-party notices](Docs/第三方许可说明.md) and [libarchive license](Vendor/Licenses/libarchive.txt). The [7-Zip comparison](Docs/7-Zip与libarchive实测评估.md) documents an independent evaluation. LookZip 1.0.4 does not bundle 7zz.
+See the [third-party notices](Docs/第三方许可说明.md) and [libarchive license](Vendor/Licenses/libarchive.txt). The [7-Zip comparison](Docs/7-Zip与libarchive实测评估.md) documents an independent evaluation. LookZip 1.0.11 does not bundle 7zz.

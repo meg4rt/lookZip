@@ -4,7 +4,7 @@
 
 LookZip 是一款原生 macOS 压缩文件管理工具。在 Finder 中选中压缩包，按**空格键**即可通过快速查看（Quick Look）浏览目录。用 LookZip 打开后，可以搜索文件、只提取需要的文件夹、完整解压，或将多个文件和目录打包成 ZIP 并校验。
 
-**1.0.4 开发预览版** · macOS 14 及以上 · Apple Silicon 与 Intel · 简体中文和英文界面
+**1.0.11 开发预览版** · macOS 14 及以上 · Apple Silicon 与 Intel · 简体中文和英文界面
 
 > 主应用和预览扩展均已完成双架构构建。目前已在 Apple Silicon 上测试，并通过 Rosetta 验证了部分 x86_64 命令行功能。Intel 真机、旧版 macOS 和 Finder 实际预览仍待完整验收。
 
@@ -16,17 +16,25 @@ LookZip 是一款原生 macOS 压缩文件管理工具。在 Finder 中选中压
 - **保留已有文件。** 解压时先写入独立暂存目录，检查路径，跳过链接和特殊文件，遇到重名自动追加序号。程序会检查源文件是否发生变化，任务成功后才提交结果。
 - **在本机创建 ZIP。** 可选快速、标准和最高三档压缩，默认忽略 macOS 冗余文件，并在完成后重新读取整个 ZIP 进行校验。压缩包的处理均在本机完成。
 
-## 格式支持
+## 普通构建的格式支持
 
 | 格式 | 浏览与解压 | 创建 |
 |---|---|---|
 | ZIP、ZIP64 | 支持 | 支持 |
-| ZipCrypto、AES 加密 ZIP | 在主应用中输入密码 | 暂不支持 |
+| ZipCrypto、AES 加密 ZIP | 在主应用中输入密码 | AES-256 或 ZipCrypto |
 | RAR、RAR5、7z | 支持常见未加密归档 | 暂不支持 |
 | TAR、TAR.GZ / TGZ、TAR.BZ2、TAR.XZ | 支持 | 暂不支持 |
 | GZ、BZ2、XZ | 支持单文件压缩流 | 暂不支持 |
 
-当前版本暂不支持加密 RAR 和 7z、分卷归档、Deflate64 解压及创建加密 ZIP。不同压缩算法的兼容性可能有所差异。LookZip 会跳过链接，也不会完整保留 macOS 权限、访问控制列表和扩展属性，适合处理普通文档与数据，不适合做完整系统备份。
+按 **⌘N** 选择文件，在 ZIP 保存面板中勾选“使用密码加密”，输入两次密码。默认使用 AES-256。ZipCrypto 安全性较低，仅用于兼容旧软件。两种方式都会显示文件名和目录。输入中至少要有一个非空文件。
+
+普通构建暂不支持加密 RAR 和 7z、分卷归档和 Deflate64 解压。不同压缩算法的兼容性可能有所差异。LookZip 会跳过链接，也不会完整保留 macOS 权限、访问控制列表和扩展属性，适合处理普通文档与数据，不适合做完整系统备份。
+
+### 1.0.11 本地试验版
+
+[7zz 试验版](Docs/构建发布指南.md#本地-7zz-试验版)在主应用中增加了 Deflate64 解压、加密 RAR 和 7z 读取及部分分卷支持。按 **⌘N** 选择输入文件，在保存面板里选择 **7z**，勾选“使用密码加密”后默认勾选“同时加密文件名”。取消后可在无密码时浏览目录。默认格式仍为 ZIP。Quick Look 不调用 7zz。
+
+**请为原始数据和压缩包同时预留空间。** 即使启用加密，创建 7z 也会在目标卷的私有目录暂存一份明文副本。压缩结束、取消或失败时会清理，进程异常退出可能留下临时文件。
 
 ## 安装方式
 
@@ -89,7 +97,7 @@ Scripts/build.sh
 Scripts/check.sh
 ~~~
 
-`Scripts/vendor.sh` 会下载固定版本的源码并校验 SHA-256，分别编译 arm64 和 x86_64 静态库再合并。离线构建时，可提前将 `libarchive-3.8.11.tar.xz` 放到 `Vendor/libarchive/`。SwiftPM 检测到 `Vendor/libarchive/liblookarchive.a` 后会自动使用它。应用输出到 `.build/LookZip.app`。
+`Scripts/vendor.sh` 会下载固定版本的源码并校验 SHA-256，应用 ZIP 资源释放补丁，分别编译 arm64 和 x86_64 静态库再合并。离线构建时，可提前将 `libarchive-3.8.11.tar.xz` 放到 `Vendor/libarchive/`。SwiftPM 检测到 `Vendor/libarchive/liblookarchive.a` 后会自动使用它。应用输出到 `.build/LookZip.app`。
 
 ### 测试与打包
 
@@ -121,4 +129,4 @@ Scripts/package.sh --local
 
 [提交问题](https://github.com/meg4rt/lookZip/issues)时，请附上 macOS 版本、芯片类型、LookZip 版本、压缩格式和复现步骤。遇到预览问题时，请说明主应用能否打开同一文件。请勿上传密码或包含隐私数据的压缩包。
 
-依赖信息见[第三方许可说明](Docs/第三方许可说明.md)和 [libarchive 许可原文](Vendor/Licenses/libarchive.txt)。[7-Zip 与 libarchive 实测评估](Docs/7-Zip与libarchive实测评估.md)记录了独立测试结果。LookZip 1.0.4 尚未内置 7zz。
+依赖信息见[第三方许可说明](Docs/第三方许可说明.md)和 [libarchive 许可原文](Vendor/Licenses/libarchive.txt)。[7-Zip 与 libarchive 实测评估](Docs/7-Zip与libarchive实测评估.md)记录了独立测试结果。LookZip 1.0.11 尚未内置 7zz。

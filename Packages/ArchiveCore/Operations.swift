@@ -287,9 +287,14 @@ extension LibArchiveEngine {
     }
     private func pack(_ r: CompressionRequest, _ progress: @escaping ProgressHandler) throws -> ArchiveResult
     {
+        if let password = r.password { try CompressionRequest.validatePassword(password) }
+        if r.format == .sevenZip {
+            guard sevenZipWriter != nil else { throw ArchiveIssue.helperUnavailable }
+            guard r.destination.pathExtension.lowercased() == "7z" else { throw ArchiveIssue.output }
+        }
         let dir = r.destination.deletingLastPathComponent()
         let work = try Workspace(dir)
-        let tmp = work.folder.appendingPathComponent("archive.zip")
+        let tmp = work.folder.appendingPathComponent("archive." + r.format.rawValue)
         var total: Int64 = 0
         var count = 0
         var skipped = 0
@@ -347,11 +352,94 @@ extension LibArchiveEngine {
             count += 1
         }
         guard count > 0 else { throw ArchiveIssue.empty }
+        if r.password != nil && !r.encryptFilenames && total == 0 { throw ArchiveIssue.nothingToEncrypt }
         skipped = 0
         renamed = 0
         var meter = Meter(total: total, notify: progress)
         var written = 0
         var buffer = [UInt8](repeating: 0, count: 1 << 20)
+        func streamInput(_ url: URL, _ path: String, _ size: Int64, _ stamp: ArchiveSnapshot,
+                         emit: (UnsafeRawBufferPointer) throws -> Void) throws {
+            let fd = open(url.path, O_RDONLY | O_NOFOLLOW)
+            guard fd >= 0 else { throw ArchiveIssue.changed }
+            let input = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            defer { try? input.close() }
+            try stamp.validate(fileDescriptor: fd)
+            var left = size
+            while true {
+                try Task.checkCancellation()
+                let bytes = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
+                if bytes < 0 && errno == EINTR { continue }
+                if bytes == 0 { break }
+                guard bytes > 0, left >= bytes else { throw ArchiveIssue.changed }
+                try buffer.withUnsafeBytes { try emit(UnsafeRawBufferPointer(rebasing: $0[..<bytes])) }
+                left -= Int64(bytes)
+                try meter.update(bytes, r.format == .sevenZip ? tr("正在准备 ", "Preparing ") + path : path)
+            }
+            guard left == 0 else { throw ArchiveIssue.changed }
+            try stamp.validate(fileDescriptor: fd)
+        }
+
+        if r.format == .sevenZip, let sevenZipWriter {
+            // 7zz must never recursively enumerate the user's original directories.
+            // Prepare the exact filtered input set under the private transaction root.
+            let fm = FileManager.default
+            let stage = work.folder.appendingPathComponent("input", isDirectory: true)
+            if r.password != nil && count > 50_000 { throw ArchiveIssue.helperLimit }
+            var expected = [String: Int64]()
+            guard mkdir(stage.path, 0o700) == 0 else { throw ArchiveIssue.output }
+            guard try freeSpace(dir) >= total else { throw ArchiveIssue.capacity }
+            try walk { url, path, folder, size, date in
+                let stamp = try inputs.validate(url, as: path)
+                if r.password != nil {
+                    guard !path.contains("\n"), !path.contains("\r") else { throw ArchiveIssue.ambiguousMember }
+                    expected[path] = folder ? -1 : size
+                }
+                let target = stage.appendingPathComponent(path, isDirectory: folder)
+                if folder {
+                    guard mkdir(target.path, 0o700) == 0 else { throw ArchiveIssue.output }
+                } else {
+                    let fd = open(target.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+                    guard fd >= 0 else { throw ArchiveIssue.output }
+                    let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+                    try streamInput(url, path, size, stamp) { try file.write(contentsOf: $0) }
+                    try file.close()
+                    if let date { try fm.setAttributes([.modificationDate: date], ofItemAtPath: target.path) }
+                }
+                written += 1
+            }
+            guard written == count, meter.value == total else { throw ArchiveIssue.changed }
+            func phase(_ name: String) throws {
+                try Task.checkCancellation()
+                progress(.init(name: name, bytes: total, total: nil, rate: 0))
+                try Task.checkCancellation()
+            }
+            try phase(tr("正在创建 7z…", "Creating 7z…"))
+            try sevenZipWriter.createArchive(from: stage, to: tmp, level: r.level,
+                                             password: r.password, encryptFilenames: r.encryptFilenames,
+                                             verify: r.verify) {
+                // Remove the uncompressed staging tree as soon as the writer exits.
+                try fm.removeItem(at: stage)
+                try phase(tr("正在校验…", "Verifying…"))
+            }
+            guard try ProtectedFormat.detect(tmp) == .sevenZip else { throw ArchiveIssue.damaged }
+            if let password = r.password {
+                guard let protectedDecoder else { throw ArchiveIssue.helperUnavailable }
+                let listing = try ProtectedCatalog.open(.init(tmp, directoryPassword: r.encryptFilenames ? password : nil),
+                                                        format: .sevenZip, decoder: protectedDecoder)
+                for item in listing.items {
+                    try Task.checkCancellation()
+                    let actual: Int64 = item.type == .folder ? -1 : item.size
+                    guard item.type != .other, expected.removeValue(forKey: item.name) == actual,
+                          actual <= 0 || item.encrypted else { throw ArchiveIssue.damaged }
+                }
+                guard expected.isEmpty else { throw ArchiveIssue.damaged }
+            }
+            try inputs.validateAll()
+            return .init(url: try work.commit(tmp, name: r.destination.lastPathComponent, directory: false),
+                         skipped: skipped, renamed: renamed)
+        }
+
         // Own the descriptor even if libarchive enters a fatal state and skips its close callback.
         let outputFD = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard outputFD >= 0 else { throw ArchiveIssue.output }
@@ -367,9 +455,13 @@ extension LibArchiveEngine {
         }
         guard archive_write_set_format_zip(writer) == 0,
             archive_write_set_options(
-                writer, "zip:compression-level=\(min(9,max(1,r.level))),zip:hdrcharset=UTF-8") == 0,
-            archive_write_open_fd(writer, outputFD) == 0
+                writer, "zip:compression-level=\(min(9,max(1,r.level))),zip:hdrcharset=UTF-8") == 0
         else { throw ArchiveIssue.output }
+        if let password = r.password {
+            guard archive_write_set_options(writer, "zip:encryption=\(r.zipEncryption.rawValue)") == 0,
+                  archive_write_set_passphrase(writer, password) == 0 else { throw ArchiveIssue.unsupported }
+        }
+        guard archive_write_open_fd(writer, outputFD) == 0 else { throw ArchiveIssue.output }
         needsClose = true
         try walk { url, path, folder, size, date in
             let stamp = try inputs.validate(url, as: path)
@@ -382,26 +474,10 @@ extension LibArchiveEngine {
             if let date { archive_entry_set_mtime(e, Int(date.timeIntervalSince1970), 0) }
             guard archive_write_header(writer, e) == 0 else { throw ArchiveIssue.output }
             if !folder {
-                let fd = open(url.path, O_RDONLY | O_NOFOLLOW)
-                guard fd >= 0 else { throw ArchiveIssue.changed }
-                let input = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-                defer { try? input.close() }
-                try stamp.validate(fileDescriptor: fd)
-                var left = size
-                while true {
-                    try Task.checkCancellation()
-                    let bytes = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
-                    if bytes < 0 && errno == EINTR { continue }
-                    if bytes == 0 { break }
-                    guard bytes > 0, left >= bytes else { throw ArchiveIssue.changed }
-                    guard
-                        buffer.withUnsafeBytes({ archive_write_data(writer, $0.baseAddress, bytes) }) == bytes
+                try streamInput(url, path, size, stamp) { chunk in
+                    guard archive_write_data(writer, chunk.baseAddress, chunk.count) == chunk.count
                     else { throw ArchiveIssue.output }
-                    left -= Int64(bytes)
-                    try meter.update(bytes, path)
                 }
-                guard left == 0 else { throw ArchiveIssue.changed }
-                try stamp.validate(fileDescriptor: fd)
             }
             guard archive_write_finish_entry(writer) == 0 else { throw ArchiveIssue.output }
             written += 1
@@ -412,7 +488,23 @@ extension LibArchiveEngine {
         descriptorOpen = false
         guard close(outputFD) == 0 else { throw ArchiveIssue.output }
         try meter.update(0, tr("正在校验…", "Verifying…"), force: true)
-        let verify = try Reader(.init(tmp))
+        // Never publish plaintext or downgrade the algorithm, even for directory-only verification.
+        if r.password != nil {
+            // Keep central directory and local header reads in separate sequential caches.
+            let directory = try ZIPDirectory(tmp, .automatic)
+            let localHeaders = try ZIPDirectory(tmp, .automatic)
+            var protectedBytes: Int64 = 0
+            while let record = try directory.next() {
+                try Task.checkCancellation()
+                guard record.entry.type == .file, let size = record.entry.size, size > 0 else { continue }
+                guard record.encryption == r.zipEncryption, size <= total - protectedBytes
+                else { throw ArchiveIssue.damaged }
+                try localHeaders.validateLocalHeader(record)
+                protectedBytes += size
+            }
+            guard protectedBytes == total else { throw ArchiveIssue.damaged }
+        }
+        let verify = try Reader(.init(tmp), password: r.password)
         var checked = 0
         while try autoreleasepool(invoking: { () throws -> Bool in
             guard let e = try verify.next() else { return false }

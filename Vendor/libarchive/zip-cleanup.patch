@@ -1,0 +1,84 @@
+--- a/libarchive/archive_cryptor.c
++++ b/libarchive/archive_cryptor.c
+@@ -158,4 +158,5 @@
+ 	memset(ctx->nonce, 0, sizeof(ctx->nonce));
+ 	ctx->encr_pos = AES_BLOCK_SIZE;
++	ctx->ctx = NULL;
+ 	r = CCCryptorCreateWithMode(kCCEncrypt, kCCModeECB, kCCAlgorithmAES,
+ 	    ccNoPadding, NULL, key, key_len, NULL, 0, 0, 0, &ctx->ctx);
+@@ -180,4 +181,8 @@
+ aes_ctr_release(archive_crypto_ctx *ctx)
+ {
++	if (ctx->ctx != NULL) {
++		CCCryptorRelease(ctx->ctx);
++		ctx->ctx = NULL;
++	}
+ 	memset(ctx->key, 0, ctx->key_len);
+ 	memset(ctx->nonce, 0, sizeof(ctx->nonce));
+--- a/libarchive/archive_write_set_format_zip.c
++++ b/libarchive/archive_write_set_format_zip.c
+@@ -162,4 +162,7 @@
+ 	archive_hmac_sha1_ctx hctx;
+ 	char hctx_valid;
++#ifdef HAVE_ZLIB_H
++	char deflate_active;
++#endif
+ 
+ 	unsigned char *file_header;
+@@ -1372,4 +1375,5 @@
+ 			return (ARCHIVE_FATAL);
+ 		}
++		zip->deflate_active = 1;
+ 		break;
+ #endif
+@@ -1848,4 +1852,16 @@
+ }
+ 
++#ifdef HAVE_ZLIB_H
++/* Fatal output errors can skip finish_entry entirely. */
++static void
++zip_release_deflate(struct zip *zip)
++{
++	if (zip->deflate_active) {
++		deflateEnd(&zip->stream.deflate);
++		zip->deflate_active = 0;
++	}
++}
++#endif
++
+ static int
+ archive_write_zip_finish_entry(struct archive_write *a)
+@@ -1887,5 +1903,5 @@
+ 			if (ret != ARCHIVE_OK)
+ 			{
+-				deflateEnd(&zip->stream.deflate);
++				zip_release_deflate(zip);
+ 				return (ret);
+ 			}
+@@ -1897,5 +1913,5 @@
+ 			zip->stream.deflate.avail_out = (uInt)zip->len_buf;
+ 		}
+-		deflateEnd(&zip->stream.deflate);
++		zip_release_deflate(zip);
+ 		break;
+ #endif
+@@ -2250,4 +2266,7 @@
+ 	struct cd_segment *segment;
+ 
++#ifdef HAVE_ZLIB_H
++	zip_release_deflate(zip);
++#endif
+ 	while (zip->central_directory != NULL) {
+ 		segment = zip->central_directory;
+@@ -2488,6 +2507,10 @@
+ 	/* Write encrypted keys in the top of the file content. */
+ 	ret = __archive_write_output(a, salt, salt_len + 2);
+-	if (ret != ARCHIVE_OK)
++	if (ret != ARCHIVE_OK) {
++		/* The caller sets cctx_valid and hctx_valid only on success. */
++		archive_encrypto_aes_ctr_release(&zip->cctx);
++		archive_hmac_sha1_cleanup(&zip->hctx);
+ 		return (ret);
++	}
+ 	zip->written_bytes += salt_len + 2;
+ 	zip->entry_compressed_written += salt_len + 2;

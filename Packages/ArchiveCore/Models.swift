@@ -5,7 +5,7 @@ public func tr(_ zh: String, _ en: String) -> String {
     Locale.preferredLanguages.first?.hasPrefix("zh") == true ? zh : en
 }
 public enum ArchiveIssue: Error, LocalizedError, Equatable {
-    case damaged, password, unsupported, unsafe, capacity, excessive, changed, encoding, index, empty, output,
+    case nothingToEncrypt, damaged, password, unsupported, unsafe, capacity, excessive, changed, encoding, index, empty, output,
         invalidSelection, helperUnavailable, helperTimeout, helperFailure, helperLimit, invalidPassphrase, encryptedDirectory, ambiguousMember, missingVolume, openFirstVolume
     public var errorDescription: String? {
         switch self {
@@ -25,13 +25,16 @@ public enum ArchiveIssue: Error, LocalizedError, Equatable {
         case .changed: tr("源文件已更改，请重新打开。", "The source changed. Please reopen it.")
         case .encoding: tr("无法解码文件名，请切换编码。", "Unable to decode names. Choose another encoding.")
         case .index: tr("目录索引读写失败。", "Unable to access the directory index.")
+        case .nothingToEncrypt:
+            tr("只有空文件或空目录，无法加密内容。请添加非空文件，或使用 7z 加密文件名。",
+               "There is no file content to encrypt. Add a nonempty file or use 7z with encrypted filenames.")
         case .empty: tr("没有可压缩的文件。", "No files to compress.")
         case .output: tr("写入失败，请检查目录权限和磁盘空间。", "Write failed. Check permissions and free space.")
         case .helperUnavailable: tr("此压缩方法需要 7-Zip 辅助程序。", "This method requires the 7-Zip helper.")
-        case .helperTimeout: tr("解压超时，已取消操作。", "Extraction timed out.")
-        case .helperFailure: tr("辅助程序异常退出，已停止解压。", "The archive helper exited unexpectedly.")
+        case .helperTimeout: tr("处理超时，已取消操作。", "Archive operation timed out.")
+        case .helperFailure: tr("辅助程序异常退出，操作已停止。", "The archive helper exited unexpectedly.")
         case .helperLimit: tr("辅助程序输出超过允许大小。", "Archive helper output exceeded the limit.")
-        case .invalidPassphrase: tr("此密码含换行符或过长，无法传给辅助程序。", "The password is too long or contains a line break.")
+        case .invalidPassphrase: tr("密码需为 1 至 511 个 UTF-8 字节，不能含换行或空字符。", "Use 1–511 UTF-8 bytes without line breaks or null characters.")
         case .invalidSelection: tr("选择的文件不存在，请重新打开压缩包。", "Selection unavailable. Reopen the archive.")
         }
     }
@@ -157,9 +160,38 @@ public struct ExtractionRequest: Sendable {
         ids == nil || ids!.contains(e.id) || folders.contains { e.path == $0 || e.path.hasPrefix($0 + "/") }
     }
 }
+public enum CreationFormat: String, Sendable { case zip, sevenZip = "7z" }
+
+public enum ZIPEncryption: String, Sendable, CaseIterable {
+    case aes256
+    case zipCrypto = "zipcrypt"
+}
+
+public protocol SevenZipWriter: Sendable {
+    func createArchive(from directory: URL, to output: URL, level: Int, password: String?,
+                       encryptFilenames: Bool, verify: Bool, verifying: () throws -> Void) throws
+}
+
 public struct CompressionRequest: Sendable {
+    public let format: CreationFormat
+    public let zipEncryption: ZIPEncryption
+    public let encryptFilenames: Bool
+
+    public static func validatePassword(_ value: String) throws {
+        guard !value.isEmpty, value.utf8.count < 512,
+              !value.utf8.contains(where: { $0 == 0 || $0 == 10 || $0 == 13 })
+        else { throw ArchiveIssue.invalidPassphrase }
+    }
+
+    let password: String?
     public let files: [URL], destination: URL, level: Int, filter: Bool, verify: Bool
-    public init(_ files: [URL], to: URL, level: Int = 6, filter: Bool = true, verify: Bool = true) {
+    public init(_ files: [URL], to: URL, level: Int = 6, filter: Bool = true, verify: Bool = true,
+                format: CreationFormat = .zip, password: String? = nil,
+                zipEncryption: ZIPEncryption = .aes256, encryptFilenames: Bool = true) {
+        self.zipEncryption = zipEncryption
+        self.encryptFilenames = format == .sevenZip && password != nil && encryptFilenames
+        self.format = format
+        self.password = password
         self.files = files
         destination = to
         self.level = level
@@ -190,13 +222,16 @@ public protocol Deflate64Decoder: Sendable {
 public struct LibArchiveEngine: ArchiveEngine {
     let deflate64: (any Deflate64Decoder)?
     let protectedDecoder: (any ProtectedArchiveDecoder)?
-    public init(deflate64: (any Deflate64Decoder)? = nil, protectedDecoder: (any ProtectedArchiveDecoder)? = nil) {
+    let sevenZipWriter: (any SevenZipWriter)?
+    public init(deflate64: (any Deflate64Decoder)? = nil, protectedDecoder: (any ProtectedArchiveDecoder)? = nil,
+                sevenZipWriter: (any SevenZipWriter)? = nil) {
+        self.sevenZipWriter = sevenZipWriter
         self.deflate64 = deflate64
         self.protectedDecoder = protectedDecoder
     }
     public var capabilities: ArchiveCapabilities {
         .init(
-            read: ["zip", "rar", "7z", "tar", "tgz", "gz", "bz2", "xz", "txz", "tbz", "tbz2"], write: ["zip"])
+            read: ["zip", "rar", "7z", "tar", "tgz", "gz", "bz2", "xz", "txz", "tbz", "tbz2"], write: sevenZipWriter == nil ? ["zip"] : ["zip", "7z"])
     }
     public static var version: String { String(cString: archive_version_string()) }
 }

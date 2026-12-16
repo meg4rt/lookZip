@@ -25,8 +25,11 @@ import UniformTypeIdentifiers
     @Published private(set) var paging = false
     let files = ListingView(.files), sidebar = ListingView(.sidebar), engine: LibArchiveEngine = {
         let helper = SevenZipProcessRunner.bundled()
-        return LibArchiveEngine(deflate64: helper, protectedDecoder: helper)
+        return LibArchiveEngine(deflate64: helper, protectedDecoder: helper, sevenZipWriter: helper)
     }()
+    let windowAnchor = NSView()
+    private var pendingDrop: Task<Void, Never>?
+    private var savePanel: NSSavePanel?
     private var transferID = UUID()
     private var index = ArchiveIndex(), scan: Task<Void, Never>?, search: Task<Void, Never>?,
         operation: Task<Void, Never>?, order = ListingSort.name, ascending = true
@@ -42,6 +45,12 @@ import UniformTypeIdentifiers
         }
     }
     func close() {
+        pendingDrop?.cancel()
+        pendingDrop = nil
+        drop = false
+        let panel = savePanel
+        savePanel = nil
+        panel?.cancel(nil)
         scan?.cancel()
         search?.cancel()
         scan = nil
@@ -66,15 +75,28 @@ import UniformTypeIdentifiers
         selection = []
         loading = false
     }
-    func receive(_ urls: [URL]) {
-        guard !running else { return }
-        if urls.count == 1, let url = urls.first,
-            (engine.capabilities.read.contains(url.pathExtension.lowercased()) || url.lastPathComponent.lowercased().contains(".7z.")), !url.hasDirectoryPath
-        {
-            open(url)
-        } else {
-            create(urls)
+    func receive(_ urls: [URL]) -> Bool {
+        drop = false
+        guard !running, pendingDrop == nil, savePanel == nil,
+              !urls.isEmpty, urls.allSatisfy(\.isFileURL),
+              let window = windowAnchor.window, window.attachedSheet == nil else { return false }
+
+        // Return to SwiftUI before presenting UI so Finder can finish the drag.
+        pendingDrop = Task { @MainActor [weak self, weak window] in
+            guard let self, !Task.isCancelled else { return }
+            pendingDrop = nil
+            guard let window, windowAnchor.window === window, window.attachedSheet == nil,
+                  !running, savePanel == nil else { return }
+            if urls.count == 1, let url = urls.first,
+               engine.capabilities.read.contains(url.pathExtension.lowercased())
+                    || url.lastPathComponent.lowercased().contains(".7z."),
+               !url.hasDirectoryPath, (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true {
+                open(url)
+            } else {
+                create(urls, in: window)
+            }
         }
+        return true
     }
     func choose() {
         guard !running else { return }
@@ -170,38 +192,30 @@ import UniformTypeIdentifiers
         }
     }
     func chooseInputs() {
+        guard let window = windowAnchor.window, !running, savePanel == nil, pendingDrop == nil else { return }
         let p = NSOpenPanel()
         p.canChooseDirectories = true
         p.allowsMultipleSelection = true
-        p.prompt = tr("添加到 ZIP", "Add to ZIP")
-        if p.runModal() == .OK { create(p.urls) }
+        p.prompt = tr("选择压缩内容", "Choose Items")
+        if p.runModal() == .OK { create(p.urls, in: window) }
     }
-    func create(_ urls: [URL]) {
-        guard !running, !urls.isEmpty else { return }
+    private func create(_ urls: [URL], in window: NSWindow) {
+        guard !running, !urls.isEmpty, savePanel == nil, window.attachedSheet == nil else { return }
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [.zip]
         panel.nameFieldStringValue =
             (urls.count == 1 ? urls[0].deletingPathExtension().lastPathComponent : "Archive") + ".zip"
-        let level = NSPopUpButton()
-        level.addItems(withTitles: [tr("快速", "Fast"), tr("标准", "Normal"), tr("最高", "Best")])
-        level.selectItem(at: 1)
-        let filter = NSButton(
-            checkboxWithTitle: tr("忽略系统冗余文件", "Exclude macOS metadata"), target: nil, action: nil)
-        filter.state = .on
-        let verify = NSButton(
-            checkboxWithTitle: tr("完整读取校验", "Verify all contents"), target: nil, action: nil)
-        verify.state = .on
-        let stack = NSStackView(views: [level, filter, verify])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.frame = NSRect(x: 0, y: 0, width: 300, height: 95)
-        panel.accessoryView = stack
-        guard panel.runModal() == .OK, let target = panel.url else { return }
-        let r = CompressionRequest(
-            urls, to: target, level: [1, 6, 9][level.indexOfSelectedItem], filter: filter.state == .on,
-            verify: verify.state == .on)
-        execute(tr("正在压缩", "Compressing")) { [engine] callback in
-            try await engine.create(request: r, progress: callback)
+        let options = CreationOptions(panel: panel, enableSevenZip: engine.capabilities.write.contains("7z"))
+        savePanel = panel
+        panel.beginSheetModal(for: window) { [weak self, weak panel] response in
+            defer { options.detach() }
+            guard let self, let panel, self.savePanel === panel else { return }
+            self.savePanel = nil
+            guard response == .OK, let target = panel.url, !self.running else { return }
+            let request = options.request(urls, target: target)
+            panel.orderOut(nil)
+            self.execute(tr("正在压缩", "Compressing")) { [engine = self.engine] callback in
+                try await engine.create(request: request, progress: callback)
+            }
         }
     }
     func askPassword(opening: Bool = false, retry: Bool = false) -> String? {
@@ -307,5 +321,180 @@ import UniformTypeIdentifiers
         alert.messageText = source?.lastPathComponent ?? "LookZip"
         alert.informativeText = describe(summary) + "\n" + LibArchiveEngine.version
         alert.runModal()
+    }
+}
+
+@MainActor final class CreationOptions: NSObject, NSOpenSavePanelDelegate {
+    let format = NSPopUpButton()
+    let level = NSPopUpButton()
+    let filter = NSButton(checkboxWithTitle: tr("忽略系统冗余文件", "Exclude macOS metadata"), target: nil, action: nil)
+    let verify = NSButton(checkboxWithTitle: tr("完整读取校验", "Verify all contents"), target: nil, action: nil)
+    let encrypt = NSButton(checkboxWithTitle: tr("使用密码加密", "Encrypt with password"), target: nil, action: nil)
+    let encryptNames = NSButton(checkboxWithTitle: tr("同时加密文件名", "Encrypt filenames"), target: nil, action: nil)
+    let zipMethod = NSPopUpButton()
+    private let methodRow = NSStackView()
+    let notice = NSTextField(wrappingLabelWithString: "")
+    let password = NSSecureTextField()
+    let confirmation = NSSecureTextField()
+    private let hint = NSTextField(wrappingLabelWithString: tr(
+        "创建 7z 时，目标磁盘会暂存一份未加密的文件副本。任务结束后会清理副本。",
+        "LookZip stores an unencrypted copy on the destination disk while creating a 7z and removes it when the task ends."))
+
+    private final class OptionsView: NSView {
+        var contentSize = NSSize.zero {
+            didSet {
+                invalidateIntrinsicContentSize()
+                setFrameSize(contentSize)
+            }
+        }
+        override var intrinsicContentSize: NSSize { contentSize }
+    }
+    private let accessory = OptionsView()
+    private let header = NSStackView()
+    private weak var panel: NSSavePanel?
+    private var selected: CreationFormat = .zip
+
+    init(panel: NSSavePanel, enableSevenZip: Bool) {
+        super.init()
+        self.panel = panel
+        format.addItems(withTitles: enableSevenZip ? ["ZIP", "7z"] : ["ZIP"])
+        format.target = self
+        format.action = #selector(update)
+        zipMethod.addItems(withTitles: ["AES-256", tr("ZipCrypto（兼容模式）", "ZipCrypto (legacy)")])
+        methodRow.addArrangedSubview(NSTextField(labelWithString: tr("加密方式", "Encryption")))
+        methodRow.addArrangedSubview(zipMethod)
+        encryptNames.state = .on
+        for control in [encrypt, encryptNames, zipMethod] as [NSControl] {
+            control.target = self
+            control.action = #selector(update)
+        }
+        notice.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        password.placeholderString = tr("密码", "Password")
+        confirmation.placeholderString = tr("再次输入密码", "Confirm password")
+        level.addItems(withTitles: [tr("快速", "Fast"), tr("标准", "Normal"), tr("最高", "Best")])
+        level.selectItem(at: 1)
+        filter.state = .on
+        verify.state = .on
+        header.addArrangedSubview(NSTextField(labelWithString: tr("格式", "Format")))
+        header.addArrangedSubview(format)
+        header.addArrangedSubview(NSTextField(labelWithString: tr("压缩等级", "Level")))
+        header.addArrangedSubview(level)
+        header.setCustomSpacing(16, after: format)
+        hint.textColor = .secondaryLabelColor
+        hint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        panel.isExtensionHidden = false
+        panel.delegate = self
+        panel.allowsOtherFileTypes = false
+        panel.allowedContentTypes = [.zip]
+        update()
+        panel.accessoryView = accessory
+    }
+
+    // NSSavePanel observes the accessory frame. Keep the controls out of the
+    // panel's own stack layout and size each visible row before resizing the host.
+    private func layoutOptions(seven: Bool, encrypted: Bool) {
+        let inset: CGFloat = 20
+        let indent: CGFloat = 22
+        let width = max(320, ceil(header.fittingSize.width), ceil(methodRow.fittingSize.width) + indent)
+        hint.preferredMaxLayoutWidth = width
+        notice.preferredMaxLayoutWidth = width
+        var rows: [NSView] = [header, filter, verify, encrypt]
+        if encrypted {
+            rows.append(seven ? encryptNames : methodRow)
+            rows += [password, confirmation]
+            if !seven || encryptNames.state != .on {
+                let legacy = !seven && zipMethod.indexOfSelectedItem == 1
+                notice.textColor = legacy ? .labelColor : .secondaryLabelColor
+                notice.stringValue = legacy
+                    ? tr("ZipCrypto 安全性较低，仅用于兼容旧软件。文件名和目录仍可见。",
+                         "ZipCrypto is weak. Use only for older apps. File and folder names remain visible.")
+                    : tr("仅加密文件内容。无需密码即可查看文件名和目录。",
+                         "Only file contents are encrypted. File and folder names remain visible.")
+                rows.append(notice)
+            }
+        }
+        if seven { rows.append(hint) }
+        for view in accessory.subviews where !rows.contains(view) {
+            view.removeFromSuperview()
+        }
+        let heights = rows.map { view in
+            let size = view.fittingSize
+            return ceil(view is NSSecureTextField ? max(26, size.height) : size.height)
+        }
+        let spacing: CGFloat = 9
+        let padding: CGFloat = 14
+        let height = 2 * padding + heights.reduce(0, +) + CGFloat(rows.count - 1) * spacing
+        var y = height - padding
+        for (view, h) in zip(rows, heights) {
+            if view.superview == nil { accessory.addSubview(view) }
+            y -= h
+            let nested = view === encryptNames || view === methodRow
+            let w = view is NSSecureTextField || view === hint || view === notice ? width : ceil(view.fittingSize.width)
+            view.frame = NSRect(x: inset + (nested ? indent : 0), y: y, width: w, height: h)
+            y -= spacing
+        }
+        accessory.contentSize = NSSize(width: width + 2 * inset, height: height)
+        accessory.needsDisplay = true
+        accessory.window?.recalculateKeyViewLoop()
+    }
+
+    // AppKit may retain the accessory after an unpresented or cancelled panel.
+    func detach() {
+        clearPassword()
+        if let panel {
+            if panel.delegate === self { panel.delegate = nil }
+            if panel.accessoryView === accessory { panel.accessoryView = nil }
+        }
+        panel = nil
+    }
+
+    private func clearPassword() {
+        password.stringValue = ""
+        confirmation.stringValue = ""
+    }
+
+    @objc func update() {
+        guard let panel else { return }
+        let seven = format.indexOfSelectedItem == 1
+        let newFormat: CreationFormat = seven ? .sevenZip : .zip
+        let current = panel.nameFieldStringValue
+        let suffix = "." + selected.rawValue
+        let base = current.lowercased().hasSuffix(suffix) ? String(current.dropLast(suffix.count)) : current
+        let type = UTType(filenameExtension: "7z") ?? UTType(importedAs: "org.7-zip.7-zip-archive")
+        if newFormat != selected {
+            panel.allowedContentTypes = [seven ? type : .zip]
+            panel.nameFieldStringValue = base + "." + newFormat.rawValue
+            selected = newFormat
+            zipMethod.selectItem(at: 0)
+            encryptNames.state = .on
+            clearPassword()
+        }
+        let enabled = encrypt.state == .on
+        if !enabled {
+            clearPassword()
+            encryptNames.state = .on
+            zipMethod.selectItem(at: 0)
+        }
+        layoutOptions(seven: seven, encrypted: enabled)
+    }
+
+    func panel(_ sender: Any, validate url: URL) throws {
+        guard url.pathExtension.lowercased() == selected.rawValue else { throw ArchiveIssue.output }
+        if encrypt.state == .on {
+            let value = password.stringValue
+            try CompressionRequest.validatePassword(value)
+            guard value.utf8.elementsEqual(confirmation.stringValue.utf8) else {
+                throw NSError(domain: "LookZip", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: tr("两次输入的密码不一致。", "The passwords do not match.")])
+            }
+        }
+    }
+
+    func request(_ files: [URL], target: URL) -> CompressionRequest {
+        CompressionRequest(files, to: target, level: [1,6,9][level.indexOfSelectedItem],
+                           filter: filter.state == .on, verify: verify.state == .on, format: selected,
+                           password: encrypt.state == .on ? password.stringValue : nil,
+                           zipEncryption: zipMethod.indexOfSelectedItem == 1 ? .zipCrypto : .aes256,
+                           encryptFilenames: encryptNames.state == .on)
     }
 }
