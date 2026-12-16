@@ -18,7 +18,7 @@ extension Data {
     }
 }
 struct ZIPRecord {
-    let entry: ArchiveEntry, offset: Int, method: Int, flags: Int, crc: UInt32?
+    let entry: ArchiveEntry, offset: Int, method: Int, flags: Int, crc: UInt32?, dosTime: UInt32
 }
 final class ZIPDirectory {
     let file: FileHandle, encoding: FilenameEncoding
@@ -147,10 +147,10 @@ final class ZIPDirectory {
             entry: .init(
                 id: UInt64(sequence), path: path, rawPath: raw, type: kind, size: Int64(size),
                 compressedSize: Int64(packed), modifiedDate: date, isEncrypted: flags & 1 != 0),
-            offset: offset, method: method, flags: flags, crc: crc)
+            offset: offset, method: method, flags: flags, crc: crc, dosTime: UInt32(try header.long(12)))
     }
 
-    func validateLocalHeader(_ record: ZIPRecord) throws {
+    @discardableResult func validateLocalHeader(_ record: ZIPRecord) throws -> Int {
         let start = record.offset
         guard directoryOffset - start >= 30 else { throw ArchiveIssue.damaged }
         let local = try read(start, 30)
@@ -162,5 +162,6 @@ final class ZIPDirectory {
             space >= packed, n == record.entry.rawPath.count,
             try read(start + 30, n) == record.entry.rawPath
         else { throw ArchiveIssue.damaged }
+        return start + 30 + n + extra
     }
 }

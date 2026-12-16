@@ -14,10 +14,12 @@ let package = Package(
     name: "LookZipKit", platforms: [.macOS(.v14)],
     products: [
         .library(name: "ArchiveCore", targets: ["ArchiveCore"]),
+        .library(name: "SevenZipSupport", targets: ["SevenZipSupport"]),
         .library(name: "ArchiveUI", targets: ["ArchiveUI"]),
     ],
     targets: [
         .target(name: "CArchive", path: "CArchive", linkerSettings: links + [.linkedLibrary("z")]),
         .target(name: "ArchiveCore", dependencies: ["CArchive"], path: "ArchiveCore"),
+        .target(name: "SevenZipSupport", dependencies: ["ArchiveCore"], path: "SevenZipSupport"),
         .target(name: "ArchiveUI", dependencies: ["ArchiveCore"], path: "ArchiveUI"),
     ])

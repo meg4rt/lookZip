@@ -12,6 +12,7 @@
 		1106B05C091E36A76802E875 /* Model.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D6EFF4572A6ECDC5F0DA69E /* Model.swift */; };
 		1F800545D79639C5080FF57E /* Preview.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5412260A408B5B88DA670AB7 /* Preview.swift */; };
 		3120E04A2DC302E45290829D /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33221CFD36ECADF94667955E /* App.swift */; };
+		61289F3C78E9F24420A42AC3 /* SevenZipSupport in Frameworks */ = {isa = PBXBuildFile; productRef = ECDF6C685DB14B77B05DE98B /* SevenZipSupport */; };
 		6559BBBD4CEB39789BC0A819 /* LookZipPreview.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 56ED889168CE54F34D9D114D /* LookZipPreview.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		8D71C1D3FF93518EEC044542 /* Licenses.txt in Resources */ = {isa = PBXBuildFile; fileRef = 29A8C32DA8236BE404AD117B /* Licenses.txt */; };
 		B659926CEC114D0EA71C7291 /* AppIcon.icns in Resources */ = {isa = PBXBuildFile; fileRef = 63254BCF4FF56262E5AF0660 /* AppIcon.icns */; };
@@ -64,6 +65,7 @@
 			files = (
 				03C25E8AA2B94EE8A47820E6 /* ArchiveCore in Frameworks */,
 				EBE5E98530AD57181B3249DA /* ArchiveUI in Frameworks */,
+				61289F3C78E9F24420A42AC3 /* SevenZipSupport in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -177,6 +179,7 @@
 			packageProductDependencies = (
 				C7FC460381574BAAEC7D06E3 /* ArchiveCore */,
 				FB9BB85081E488FD70B86FCC /* ArchiveUI */,
+				ECDF6C685DB14B77B05DE98B /* SevenZipSupport */,
 			);
 			productName = LookZip;
 			productReference = 47E750D1B3B29A3D7758797A /* LookZip.app */;
@@ -508,6 +511,10 @@
 		D04F863987A7F4D570DE2A7B /* ArchiveCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = ArchiveCore;
+		};
+		ECDF6C685DB14B77B05DE98B /* SevenZipSupport */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SevenZipSupport;
 		};
 		FB9BB85081E488FD70B86FCC /* ArchiveUI */ = {
 			isa = XCSwiftPackageProductDependency;

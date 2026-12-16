@@ -71,6 +71,13 @@ final class Reader {
                 try Task.checkCancellation()
                 records.append(record)
             }
+            if records.contains(where: { $0.method == 9 }) {
+                records.removeAll(keepingCapacity: false)
+                let cursor = try ZIPDirectory(request.url, request.encoding)
+                largeZIP = try LargeZIP(cursor, url: request.url, password: password)
+                storedHandle = nil
+                return
+            }
             records.sort { $0.offset < $1.offset }
         }
         let input = try remaining.map { try PreviewInput(seconds: $0) }
@@ -177,6 +184,10 @@ final class Reader {
         }
         return s.contains("unsupported") ? .unsupported : .damaged
     }
+    func deferredRecord() throws -> DeferredZIPRecord? {
+        try largeZIP?.deferredRecord()
+    }
+
     func consume(_ entry: ArchiveEntry, buffer: inout [UInt8], write: (UnsafeRawBufferPointer) throws -> Void)
         throws
     {

@@ -4,7 +4,7 @@ import Foundation
 import Testing
 
 // For exact process-wide measurements run this test alone via Scripts/check-cancellation.sh.
-private struct ResourceSample {
+struct ResourceSample {
     let descriptors: Int
     let liveBytes: Int
     let rss: UInt64

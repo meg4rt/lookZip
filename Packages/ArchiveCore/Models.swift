@@ -6,7 +6,7 @@ public func tr(_ zh: String, _ en: String) -> String {
 }
 public enum ArchiveIssue: Error, LocalizedError, Equatable {
     case damaged, password, unsupported, unsafe, capacity, excessive, changed, encoding, index, empty, output,
-        invalidSelection
+        invalidSelection, helperUnavailable, helperTimeout, helperFailure, helperLimit, invalidPassphrase
     public var errorDescription: String? {
         switch self {
         case .damaged: tr("压缩包损坏、不完整或校验失败。", "The archive is incomplete or failed verification.")
@@ -23,6 +23,11 @@ public enum ArchiveIssue: Error, LocalizedError, Equatable {
         case .index: tr("目录索引读写失败。", "Unable to access the directory index.")
         case .empty: tr("没有可压缩的文件。", "No files to compress.")
         case .output: tr("写入失败，请检查目录权限和磁盘空间。", "Write failed. Check permissions and free space.")
+        case .helperUnavailable: tr("此压缩方法需要 7-Zip 辅助程序。", "This method requires the 7-Zip helper.")
+        case .helperTimeout: tr("解压超时，已取消操作。", "Extraction timed out.")
+        case .helperFailure: tr("辅助程序异常退出，已停止解压。", "The archive helper exited unexpectedly.")
+        case .helperLimit: tr("辅助程序输出超过允许大小。", "Archive helper output exceeded the limit.")
+        case .invalidPassphrase: tr("此密码含换行符或过长，无法传给辅助程序。", "The password is too long or contains a line break.")
         case .invalidSelection: tr("选择的文件不存在，请重新打开压缩包。", "Selection unavailable. Reopen the archive.")
         }
     }
@@ -170,8 +175,15 @@ public protocol ArchiveEngine: Sendable {
     func create(request: CompressionRequest, progress: @escaping ProgressHandler) async throws
         -> CompressionResult
 }
+/// Optional byte stream provided by the host application. The core owns output files.
+public protocol Deflate64Decoder: Sendable {
+    func decodeBatch(archive: URL, password: String?, size: Int64,
+                     write: (UnsafeRawBufferPointer) throws -> Void) throws
+}
+
 public struct LibArchiveEngine: ArchiveEngine {
-    public init() {}
+    let deflate64: (any Deflate64Decoder)?
+    public init(deflate64: (any Deflate64Decoder)? = nil) { self.deflate64 = deflate64 }
     public var capabilities: ArchiveCapabilities {
         .init(
             read: ["zip", "rar", "7z", "tar", "tgz", "gz", "bz2", "xz", "txz", "tbz", "tbz2"], write: ["zip"])

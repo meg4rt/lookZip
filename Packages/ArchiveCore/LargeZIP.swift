@@ -22,10 +22,17 @@ final class LargeZIP {
         return current?.entry
     }
 
+    func deferredRecord() throws -> DeferredZIPRecord? {
+        guard let current, current.method == 9 else { return nil }
+        let offset = try directory.validateLocalHeader(current)
+        return DeferredZIPRecord(record: current, dataOffset: offset)
+    }
+
     func consume(_ entry: ArchiveEntry, buffer: inout [UInt8],
                  write: (UnsafeRawBufferPointer) throws -> Void) throws {
         guard let record = current, record.entry.id == entry.id else { throw ArchiveIssue.changed }
         try directory.validateLocalHeader(record)
+        guard record.method != 9 else { throw ArchiveIssue.helperUnavailable }
         let fd = input.fileDescriptor
         guard lseek(fd, off_t(record.offset), SEEK_SET) == record.offset,
               let stream = archive_read_new() else { throw ArchiveIssue.damaged }

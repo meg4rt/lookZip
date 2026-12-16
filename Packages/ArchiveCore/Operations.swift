@@ -163,11 +163,23 @@ extension LibArchiveEngine {
         try FileManager.default.createDirectory(at: payload, withIntermediateDirectories: false)
         try original.validate(source)
         let reader = try Reader(r.source, password: r.password)
+        let pending = deflate64.map {
+            Deflate64Batch(source: source, workspace: work.folder, decoder: $0, password: r.password)
+        }
         var meter = Meter(total: report.unknown ? nil : report.bytes, notify: progress)
         var buffer = [UInt8](repeating: 0, count: 1 << 20)
         var skipped = 0
         var renamed = 0
         var checkAt: Int64 = 0
+        func write(_ file: FileHandle, _ part: UnsafeRawBufferPointer, _ name: String) throws {
+            try meter.update(part.count, name)
+            if !r.allowLarge && meter.value > threshold { throw ArchiveIssue.excessive }
+            if meter.value >= checkAt {
+                guard try freeSpace(payload) >= Int64(part.count) else { throw ArchiveIssue.capacity }
+                checkAt = meter.value &+ (8 << 20)
+            }
+            try file.write(contentsOf: part)
+        }
         while let entry = try autoreleasepool(invoking: { try reader.next() }) {
             guard r.includes(entry) else { continue }
             matches -= 1
@@ -199,15 +211,15 @@ extension LibArchiveEngine {
                 } while fd < 0
                 if n > 2 { renamed += 1 }
                 let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-                try reader.consume(entry, buffer: &buffer) { part in
-                    try meter.update(part.count, entry.name)
-                    if !r.allowLarge && meter.value > threshold { throw ArchiveIssue.excessive }
-                    if meter.value >= checkAt {
-                        guard try freeSpace(payload) >= Int64(part.count) else { throw ArchiveIssue.capacity }
-                        checkAt = meter.value &+ (8 << 20)
-                    }
-                    try file.write(contentsOf: part)
+                if let member = try reader.deferredRecord() {
+                    try file.close()
+                    guard let pending else { throw ArchiveIssue.helperUnavailable }
+                    if pending.shouldFlush(before: member) { try pending.flush(write) }
+                    try pending.enqueue(member, target: target)
+                    if pending.full { try pending.flush(write) }
+                    return
                 }
+                try reader.consume(entry, buffer: &buffer) { try write(file, $0, entry.name) }
                 try file.close()
                 if let date = entry.modifiedDate {
                     try? FileManager.default.setAttributes(
@@ -215,6 +227,7 @@ extension LibArchiveEngine {
                 }
             }
         }
+        try pending?.flush(write)
         guard matches == 0 else { throw ArchiveIssue.changed }
         var stem = source.deletingPathExtension()
         if stem.pathExtension.lowercased() == "tar" { stem.deletePathExtension() }

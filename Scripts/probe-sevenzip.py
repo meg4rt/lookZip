@@ -1,6 +1,7 @@
 """Test the two pinned macOS 7zz binaries in a disposable directory, outside LookZip."""
 import argparse
 import hashlib
+import shutil
 from pathlib import Path
 import secrets
 import subprocess
@@ -67,7 +68,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("arm64", type=Path)
     parser.add_argument("x86_64", type=Path)
+    parser.add_argument("--stage", type=Path, help="Stage the verified Universal 2 helper for local testing")
     args = parser.parse_args()
+    binaries = []
     with tempfile.TemporaryDirectory(prefix="lookzip-7zz-") as scratch:
         root = Path(scratch)
         for arch in ARCHIVES:
@@ -75,6 +78,20 @@ def main():
             work = root / (arch + "-work")
             work.mkdir()
             exercise(binary, work)
+            binaries.append(binary)
+        if args.stage:
+            args.stage.mkdir(parents=True, exist_ok=True)
+            output = args.stage / "7zz"
+            subprocess.run(["/usr/bin/lipo", "-create", *binaries, "-output", output], check=True)
+            output.chmod(0o755)
+            subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--options", "runtime", output], check=True)
+            subprocess.run(["/usr/bin/codesign", "--verify", "--strict", output], check=True)
+            for binary in binaries:
+                license_file = binary.parent / "License.txt"
+                if license_file.read_bytes() != (binaries[0].parent / "License.txt").read_bytes():
+                    raise ValueError("Helper notices differ")
+            shutil.copyfile(binaries[0].parent / "License.txt", args.stage / "7-Zip.txt")
+            shutil.copyfile(binaries[0].parent / "readme.txt", args.stage / "7-Zip-readme.txt")
 
 
 if __name__ == "__main__":

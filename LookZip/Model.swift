@@ -1,5 +1,6 @@
 import AppKit
 import ArchiveCore
+import SevenZipSupport
 import ArchiveUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -22,7 +23,7 @@ import UniformTypeIdentifiers
     @Published private(set) var pageNumber = 0
     @Published private(set) var hasNext = false
     @Published private(set) var paging = false
-    let files = ListingView(.files), sidebar = ListingView(.sidebar), engine = LibArchiveEngine()
+    let files = ListingView(.files), sidebar = ListingView(.sidebar), engine = LibArchiveEngine(deflate64: SevenZipProcessRunner.bundled())
     private var index = ArchiveIndex(), scan: Task<Void, Never>?, search: Task<Void, Never>?,
         operation: Task<Void, Never>?, order = ListingSort.name, ascending = true
     init() {
