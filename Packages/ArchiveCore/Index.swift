@@ -12,7 +12,7 @@ private func key(_ text: String) -> String {
 }
 
 private final class Store {
-    var db: OpaquePointer?, insert: OpaquePointer?
+    var db: OpaquePointer?, insert: OpaquePointer?, lookup: OpaquePointer?
     private let encoder = JSONEncoder()
     init() throws {
         guard sqlite3_open("", &db) == SQLITE_OK else { throw ArchiveIssue.index }
@@ -22,12 +22,23 @@ private final class Store {
             PRAGMA journal_mode=OFF;
             PRAGMA temp_store=FILE;
             CREATE TABLE items(id INTEGER PRIMARY KEY, parent TEXT, path TEXT, name TEXT,
-                kind TEXT, bytes INTEGER, modified REAL, folder INTEGER, junk INTEGER, data BLOB);
-            CREATE INDEX parent_idx ON items(parent);
+                kind TEXT, bytes INTEGER, modified REAL, folder INTEGER, junk INTEGER, data BLOB,
+                folderKey TEXT);
+            CREATE UNIQUE INDEX directory_key ON items(folderKey) WHERE folderKey IS NOT NULL;
+            CREATE INDEX parent_idx ON items(parent, folder, junk);
             BEGIN;
             """
+        // Files use a NULL key to allow duplicate paths. Only an explicit directory
+        // replaces an earlier directory at the same case-sensitive canonical path.
+        let upsert = """
+            INSERT INTO items VALUES(?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(folderKey) WHERE folderKey IS NOT NULL DO UPDATE SET id=excluded.id, name=excluded.name,
+                kind=excluded.kind, bytes=excluded.bytes, modified=excluded.modified,
+                junk=excluded.junk, data=excluded.data
+            """
         guard sqlite3_exec(db, schema, nil, nil, nil) == SQLITE_OK,
-            sqlite3_prepare_v2(db, "INSERT INTO items VALUES(?,?,?,?,?,?,?,?,?,?)", -1, &insert, nil) == SQLITE_OK
+            sqlite3_prepare_v2(db, upsert, -1, &insert, nil) == SQLITE_OK,
+            sqlite3_prepare_v2(db, "SELECT 1 FROM items WHERE folderKey=?", -1, &lookup, nil) == SQLITE_OK
         else { throw ArchiveIssue.index }
         sqlite3_progress_handler(db, 1000, { _ in Task.isCancelled ? 1 : 0 }, nil)
         guard sqlite3_create_collation(db, "finder", SQLITE_UTF8, nil, { _, n, x, m, y in
@@ -39,18 +50,25 @@ private final class Store {
 
     deinit {
         sqlite3_finalize(insert)
+        sqlite3_finalize(lookup)
         sqlite3_close(db)
     }
 
-    func removeFolder(_ id: UInt64) throws {
-        let sql = "DELETE FROM items WHERE folder=1 AND id=\\(Int64(bitPattern: id))"
-        guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw ArchiveIssue.index }
+    func containsFolder(_ path: String) throws -> Bool {
+        defer { sqlite3_reset(lookup); sqlite3_clear_bindings(lookup) }
+        try bindText(lookup, 1, path.precomposedStringWithCanonicalMapping)
+        switch sqlite3_step(lookup) {
+        case SQLITE_ROW: return true
+        case SQLITE_DONE: return false
+        default: try Task.checkCancellation(); throw ArchiveIssue.index
+        }
     }
 
     func add(_ e: ArchiveEntry) throws {
         try Task.checkCancellation()
         let data = try encoder.encode(e)
         defer { sqlite3_reset(insert); sqlite3_clear_bindings(insert) }
+        if e.folder { try bindText(insert, 11, e.path.precomposedStringWithCanonicalMapping) }
         let name = e.name
         try bindText(insert, 2, e.parent.precomposedStringWithCanonicalMapping)
         try bindText(insert, 3, key(e.path))
@@ -66,8 +84,8 @@ private final class Store {
         else { try Task.checkCancellation(); throw ArchiveIssue.index }
     }
 
-    func rows(parent: String, query: String, showJunk: Bool, order: ListingSort,
-              ascending: Bool, limit: Int, offset: Int) throws -> [ArchiveEntry] {
+    func rows(parent: String?, query: String, showJunk: Bool, order: ListingSort,
+              ascending: Bool, limit: Int, offset: Int, foldersOnly: Bool = false) throws -> [ArchiveEntry] {
         let direction = ascending ? "ASC" : "DESC"
         let column: String
         switch order {
@@ -76,18 +94,18 @@ private final class Store {
         case .size: column = "bytes \(direction),"
         case .type: column = "kind \(direction),"
         }
-        let condition = query.isEmpty ? "parent=?" : "instr(path, ?) > 0"
+        let condition = parent == nil ? "1" : (query.isEmpty ? "parent=?1" : "instr(path, ?1) > 0")
         // Sort identifiers only. Fetch JSON payloads after limiting the result.
         let sql = """
             SELECT (SELECT data FROM items WHERE id=page.id) FROM (
-              SELECT id FROM items WHERE \(condition) \(showJunk ? "" : "AND junk=0")
-              ORDER BY folder DESC, \(column) name COLLATE finder \(direction), id ASC LIMIT ? OFFSET ?
+              SELECT id FROM items WHERE \(condition) \(foldersOnly ? "AND folder=1" : "") \(showJunk ? "" : "AND junk=0")
+              ORDER BY folder DESC, \(column) name COLLATE finder \(direction), id ASC LIMIT ?2 OFFSET ?3
             ) AS page
             """
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { throw ArchiveIssue.index }
         defer { sqlite3_finalize(stmt) }
-        try bindText(stmt, 1, query.isEmpty ? parent.precomposedStringWithCanonicalMapping : key(query))
+        if let parent { try bindText(stmt, 1, query.isEmpty ? parent.precomposedStringWithCanonicalMapping : key(query)) }
         guard sqlite3_bind_int64(stmt, 2, Int64(limit)) == SQLITE_OK,
             sqlite3_bind_int64(stmt, 3, Int64(offset)) == SQLITE_OK else { throw ArchiveIssue.index }
         let decoder = JSONDecoder()
@@ -101,48 +119,122 @@ private final class Store {
                 from: Data(bytes: p, count: Int(sqlite3_column_bytes(stmt, 0)))))
         }
     }
+
+    func expandablePaths(_ page: [ArchiveEntry], showJunk: Bool) throws -> Set<String> {
+        let sql = "SELECT 1 FROM items WHERE parent=? AND folder=1 " + (showJunk ? "" : "AND junk=0 ") + "LIMIT 1"
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { throw ArchiveIssue.index }
+        var paths = Set<String>()
+        for item in page {
+            try Task.checkCancellation()
+            defer { sqlite3_reset(stmt) }
+            try bindText(stmt, 1, item.path.precomposedStringWithCanonicalMapping)
+            switch sqlite3_step(stmt) {
+            case SQLITE_ROW: paths.insert(item.path)
+            case SQLITE_DONE: break
+            default: try Task.checkCancellation(); throw ArchiveIssue.index
+            }
+        }
+        return paths
+    }
 }
 public struct ListingPage: Sendable {
     public let entries: [ArchiveEntry]
     public let hasNext: Bool
 }
 public enum ListingSort: Sendable { case name, size, date, type }
+public struct DirectoryPage: Sendable {
+    public let entries: [ArchiveEntry]
+    public let expandable: Set<String>
+    public let hasNext: Bool
+}
+
 public actor ArchiveIndex {
-    private var folders = [String: ArchiveEntry](), entries = [String: [ArchiveEntry]](), store: Store?,
-        count = 0
+    private var folders = [String: ArchiveEntry](), entries = [String: [ArchiveEntry]](), store: Store?
+    private var count = 0
+    private var nextImplicitID = UInt64.max
     private let threshold: Int
-    private var indexedFolders = Set<String>()
     public init(threshold: Int = 50000) { self.threshold = threshold }
     public var onDisk: Bool { store != nil }
+
+    private func spill() throws {
+        let new = try Store()
+        for folder in folders.values { try autoreleasepool { try new.add(folder) } }
+        for group in entries.values {
+            for item in group { try autoreleasepool { try new.add(item) } }
+        }
+        entries = [:]
+        folders = [:]
+        store = new
+    }
+
     public func insert(_ batch: [ArchiveEntry]) throws {
         try autoreleasepool {
             for e in batch {
                 try Task.checkCancellation()
-                var p = e.folder ? e.path : e.parent
-                while !p.isEmpty && folders[p] == nil {
-                    folders[p] = .directory(p, id: UInt64.max - UInt64(folders.count))
-                    p = (p as NSString).deletingLastPathComponent
+                var parent = e.parent
+                while !parent.isEmpty {
+                    if let store {
+                        if try store.containsFolder(parent) { break }
+                    } else if folders[parent] != nil { break }
+                    let implied = ArchiveEntry.directory(parent, id: nextImplicitID)
+                    nextImplicitID -= 1
+                    if let store { try store.add(implied) } else { folders[parent] = implied }
+                    parent = implied.parent
                 }
-                if e.folder {
-                    if let old = folders[e.path], indexedFolders.remove(e.path) != nil {
-                        try store?.removeFolder(old.id)
+                if let store {
+                    try store.add(e)
+                } else {
+                    if e.folder { folders[e.path] = e }
+                    else {
+                        entries[e.parent, default: []].append(e)
+                        count += 1
                     }
-                    folders[e.path] = e
-                } else { count += 1 }
-                if store == nil && count + folders.count > threshold {
-                    let new = try Store()
-                    for group in entries.values {
-                        for item in group { try autoreleasepool { try new.add(item) } }
-                    }
-                    entries = [:]
-                    store = new
+                    if count + folders.count > threshold { try spill() }
                 }
-                if e.folder { continue }
-                if let store { try store.add(e) } else { entries[e.parent, default: []].append(e) }
             }
         }
     }
-    public func directories() -> [ArchiveEntry] { Array(folders.values) }
+
+    // The sidebar only requests direct children. Full enumeration is opt-in.
+    public func directories() throws -> [ArchiveEntry] {
+        guard let store else { return Array(folders.values) }
+        return try store.rows(parent: nil, query: "", showJunk: true, order: .name,
+                              ascending: true, limit: Int.max, offset: 0, foldersOnly: true)
+    }
+
+    public func directoryPage(parent: String, showJunk: Bool = false,
+                              offset: Int = 0, limit: Int = 200) throws -> DirectoryPage {
+        guard (1...2000).contains(limit), offset >= 0 else { throw ArchiveIssue.index }
+        try Task.checkCancellation()
+        if let store {
+            var page = try store.rows(parent: parent, query: "", showJunk: showJunk, order: .name,
+                                      ascending: true, limit: limit + 1, offset: offset, foldersOnly: true)
+            let more = page.count > limit
+            if more { page.removeLast() }
+            return DirectoryPage(entries: page, expandable: try store.expandablePaths(page, showJunk: showJunk),
+                                 hasNext: more)
+        }
+        var children = [ArchiveEntry]()
+        var parents = Set<String>()
+        for item in folders.values {
+            try Task.checkCancellation()
+            if !showJunk && item.junk { continue }
+            let path = item.parent
+            if path == parent { children.append(item) }
+            else { parents.insert(path) }
+        }
+        try children.sort {
+            try Task.checkCancellation()
+            let order = $0.name.localizedStandardCompare($1.name)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+        }
+        let page = Array(children.dropFirst(offset).prefix(limit))
+        return DirectoryPage(entries: page, expandable: Set(page.map(\.path)).intersection(parents),
+                             hasNext: children.count - offset > limit)
+    }
+
     public func page(parent: String, query: String = "", showJunk: Bool = false,
                      order: ListingSort = .name, ascending: Bool = true,
                      offset: Int = 0, limit: Int = 500) throws -> ListingPage {
@@ -158,12 +250,6 @@ public actor ArchiveIndex {
     ) throws -> [ArchiveEntry] {
         guard limit > 0, offset >= 0 else { throw ArchiveIssue.index }
         if let store {
-            if indexedFolders.count != folders.count {
-                for (path, folder) in folders where !indexedFolders.contains(path) {
-                    try autoreleasepool { try store.add(folder) }
-                    indexedFolders.insert(path)
-                }
-            }
             return try store.rows(parent: parent, query: query, showJunk: showJunk, order: order,
                                   ascending: ascending, limit: limit, offset: offset)
         }

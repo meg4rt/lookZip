@@ -19,6 +19,29 @@ public enum ProtectedFormat: String, Sendable {
     }
 }
 
+/// Shared admission limits for the app's protected archive listing and writer.
+public enum ProtectedCatalogLimits {
+    public static let entries = 100_000
+    public static func listingBytes(for format: ProtectedFormat) -> Int {
+        format == .sevenZip ? 64 << 20 : 32 << 20
+    }
+
+    // Pinned 7zz -slt prints the UTF-8 path once. Reserve space for the prompt,
+    // field names, dates, sizes, CRC, block number and LZMA2/AES method text.
+    struct WriterBudget {
+        private(set) var remaining = listingBytes(for: .sevenZip) - 64
+        private(set) var count = 0
+
+        mutating func admit(_ path: String) throws {
+            guard !path.utf8.contains(10), !path.utf8.contains(13) else { throw ArchiveIssue.ambiguousMember }
+            let estimate = path.utf8.count + 320
+            guard count < entries, estimate <= remaining else { throw ArchiveIssue.protectedWriteLimit }
+            remaining -= estimate
+            count += 1
+        }
+    }
+}
+
 public protocol ProtectedArchiveDecoder: Sendable {
     func readDirectory(_ url: URL, format: ProtectedFormat, password: String?,
                        receive: (UnsafeRawBufferPointer) throws -> Void) throws
@@ -50,17 +73,17 @@ struct ProtectedCatalog {
         _ request: ArchiveScanRequest, format: ProtectedFormat,
         decoder: any ProtectedArchiveDecoder
     ) throws -> Self {
-        let parser = ProtectedListingParser()
+        let parser = ProtectedListingParser(format: format)
         try decoder.readDirectory(request.url, format: format, password: request.directoryPassword) {
             try parser.feed($0)
         }
-        return try parser.finish(format: format)
+        return try parser.finish()
     }
 
     static func parse(_ bytes: Data, format: ProtectedFormat) throws -> Self {
-        let parser = ProtectedListingParser()
+        let parser = ProtectedListingParser(format: format)
         try bytes.withUnsafeBytes { try parser.feed($0) }
-        return try parser.finish(format: format)
+        return try parser.finish()
     }
 
     /// A solid archive may require decoding the same prefix repeatedly if every file

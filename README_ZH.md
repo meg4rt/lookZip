@@ -4,7 +4,7 @@
 
 LookZip 是一款原生 macOS 压缩文件管理工具。在 Finder 中选中压缩包，按**空格键**即可通过快速查看（Quick Look）浏览目录。用 LookZip 打开后，可以搜索文件、只提取需要的文件夹、完整解压，或将多个文件和目录打包成 ZIP 并校验。
 
-**1.0.11 开发预览版** · macOS 14 及以上 · Apple Silicon 与 Intel · 简体中文和英文界面
+**1.0.13 开发预览版** · macOS 14 及以上 · Apple Silicon 与 Intel · 简体中文和英文界面
 
 > 主应用和预览扩展均已完成双架构构建。目前已在 Apple Silicon 上测试，并通过 Rosetta 验证了部分 x86_64 命令行功能。Intel 真机、旧版 macOS 和 Finder 实际预览仍待完整验收。
 
@@ -30,11 +30,11 @@ LookZip 是一款原生 macOS 压缩文件管理工具。在 Finder 中选中压
 
 普通构建暂不支持加密 RAR 和 7z、分卷归档和 Deflate64 解压。不同压缩算法的兼容性可能有所差异。LookZip 会跳过链接，也不会完整保留 macOS 权限、访问控制列表和扩展属性，适合处理普通文档与数据，不适合做完整系统备份。
 
-### 1.0.11 本地试验版
+### 1.0.13 本地试验版
 
 [7zz 试验版](Docs/构建发布指南.md#本地-7zz-试验版)在主应用中增加了 Deflate64 解压、加密 RAR 和 7z 读取及部分分卷支持。按 **⌘N** 选择输入文件，在保存面板里选择 **7z**，勾选“使用密码加密”后默认勾选“同时加密文件名”。取消后可在无密码时浏览目录。默认格式仍为 ZIP。Quick Look 不调用 7zz。
 
-**请为原始数据和压缩包同时预留空间。** 即使启用加密，创建 7z 也会在目标卷的私有目录暂存一份明文副本。压缩结束、取消或失败时会清理，进程异常退出可能留下临时文件。
+**创建 7z 时直接读取源文件。** 完成前请勿移动或修改源文件。试验版通过独立的原生 7-Zip 写入程序压缩，压缩和完整校验分别显示进度。目标卷只需暂存生成中的归档和任务元数据。创建加密 7z 前会预检目录大小。辅助程序最多读取 10 万项，单卷 7z 的清单文本上限为 64 MiB，RAR 和分卷 7z 仍为 32 MiB。
 
 ## 安装方式
 
@@ -129,4 +129,4 @@ Scripts/package.sh --local
 
 [提交问题](https://github.com/meg4rt/lookZip/issues)时，请附上 macOS 版本、芯片类型、LookZip 版本、压缩格式和复现步骤。遇到预览问题时，请说明主应用能否打开同一文件。请勿上传密码或包含隐私数据的压缩包。
 
-依赖信息见[第三方许可说明](Docs/第三方许可说明.md)和 [libarchive 许可原文](Vendor/Licenses/libarchive.txt)。[7-Zip 与 libarchive 实测评估](Docs/7-Zip与libarchive实测评估.md)记录了独立测试结果。LookZip 1.0.11 尚未内置 7zz。
+依赖信息见[第三方许可说明](Docs/第三方许可说明.md)和 [libarchive 许可原文](Vendor/Licenses/libarchive.txt)。[7-Zip 与 libarchive 实测评估](Docs/7-Zip与libarchive实测评估.md)记录了独立测试结果。普通构建不包含两个 7-Zip 辅助程序。

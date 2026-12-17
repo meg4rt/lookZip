@@ -236,12 +236,15 @@ extension LibArchiveEngine {
                     try file.close()
                     let item = catalog.items[position - 1]
                     let cost = item.name.utf8.count + 1
-                    if item.crc == nil || targets.count >= 256 || argumentBytes + cost > 64 << 10 {
+                    // Empty entries consume no bytes, so they cannot shift a batch boundary.
+                    // Keep nonempty entries without a CRC isolated.
+                    let isolate = item.crc == nil && item.size > 0
+                    if isolate || targets.count >= 256 || argumentBytes + cost > 64 << 10 {
                         try flushTargets()
                     }
                     targets.append((item, target))
                     argumentBytes += cost
-                    if item.crc == nil { try flushTargets() }
+                    if isolate { try flushTargets() }
                     return
                 } else if let reader, let member = try reader.deferredRecord() {
                     try file.close()
@@ -289,7 +292,7 @@ extension LibArchiveEngine {
     {
         if let password = r.password { try CompressionRequest.validatePassword(password) }
         if r.format == .sevenZip {
-            guard sevenZipWriter != nil else { throw ArchiveIssue.helperUnavailable }
+            guard sevenZipWriter != nil, r.password == nil || protectedDecoder != nil else { throw ArchiveIssue.helperUnavailable }
             guard r.destination.pathExtension.lowercased() == "7z" else { throw ArchiveIssue.output }
         }
         let dir = r.destination.deletingLastPathComponent()
@@ -343,16 +346,56 @@ extension LibArchiveEngine {
         // Freeze the input manifest before opening the writer. Keep the original URL
         // so that an atomic replacement after the last read is also detected.
         let inputs = InputManifest()
+        var manifest = SevenZipManifest(encrypted: r.password != nil)
+        var expected = [String: Int64]()
+        if r.format == .sevenZip {
+            progress(.init(name: tr("正在检查文件…", "Checking files…"), bytes: 0, total: nil, rate: 0))
+        }
         try walk { url, path, folder, n, _ in
             let stamp = try ArchiveSnapshot.read(url, follow: false)
             guard folder || stamp.size == n else { throw ArchiveIssue.changed }
             try inputs.record(url, as: path, stamp: stamp)
+            if r.format == .sevenZip {
+                try manifest.append(url, path: path, folder: folder, size: n, stamp: stamp)
+                if r.password != nil { expected[path] = folder ? -1 : n }
+            }
             guard n <= Int64.max - total else { throw ArchiveIssue.capacity }
             total += n
             count += 1
         }
         guard count > 0 else { throw ArchiveIssue.empty }
         if r.password != nil && !r.encryptFilenames && total == 0 { throw ArchiveIssue.nothingToEncrypt }
+        if r.format == .sevenZip, let sevenZipWriter {
+            guard try freeSpace(dir) > 0 else { throw ArchiveIssue.capacity }
+            var phase: SevenZipPhase?
+            var meter = Meter(total: total, notify: progress)
+            try sevenZipWriter.createArchive(manifest, to: tmp, level: r.level, password: r.password,
+                                             encryptFilenames: r.encryptFilenames, verify: r.verify) { next, bytes in
+                let changed = phase != next
+                if changed {
+                    phase = next
+                    meter = Meter(total: total > 0 && (next == .writing || r.verify) ? total : nil, notify: progress)
+                }
+                guard bytes >= meter.value, bytes <= total else { throw ArchiveIssue.helperFailure }
+                let label = next == .writing ? tr("正在创建 7z…", "Creating 7z…") : tr("正在校验…", "Verifying…")
+                try meter.update(Int(bytes - meter.value), label, force: changed || bytes == total)
+                try Task.checkCancellation()
+            }
+            manifest = SevenZipManifest(encrypted: false) // Release the binary records before listing.
+            guard try ProtectedFormat.detect(tmp) == .sevenZip else { throw ArchiveIssue.damaged }
+            if let password = r.password, let protectedDecoder {
+                let parser = ProtectedListingParser(verifying: &expected)
+                try protectedDecoder.readDirectory(tmp, format: .sevenZip,
+                                                   password: r.encryptFilenames ? password : nil) {
+                    try parser.feed($0)
+                }
+                _ = try parser.finish()
+            }
+            try inputs.validateAll()
+            return .init(url: try work.commit(tmp, name: r.destination.lastPathComponent, directory: false),
+                         skipped: skipped, renamed: renamed)
+        }
+
         skipped = 0
         renamed = 0
         var meter = Meter(total: total, notify: progress)
@@ -374,70 +417,10 @@ extension LibArchiveEngine {
                 guard bytes > 0, left >= bytes else { throw ArchiveIssue.changed }
                 try buffer.withUnsafeBytes { try emit(UnsafeRawBufferPointer(rebasing: $0[..<bytes])) }
                 left -= Int64(bytes)
-                try meter.update(bytes, r.format == .sevenZip ? tr("正在准备 ", "Preparing ") + path : path)
+                try meter.update(bytes, path)
             }
             guard left == 0 else { throw ArchiveIssue.changed }
             try stamp.validate(fileDescriptor: fd)
-        }
-
-        if r.format == .sevenZip, let sevenZipWriter {
-            // 7zz must never recursively enumerate the user's original directories.
-            // Prepare the exact filtered input set under the private transaction root.
-            let fm = FileManager.default
-            let stage = work.folder.appendingPathComponent("input", isDirectory: true)
-            if r.password != nil && count > 50_000 { throw ArchiveIssue.helperLimit }
-            var expected = [String: Int64]()
-            guard mkdir(stage.path, 0o700) == 0 else { throw ArchiveIssue.output }
-            guard try freeSpace(dir) >= total else { throw ArchiveIssue.capacity }
-            try walk { url, path, folder, size, date in
-                let stamp = try inputs.validate(url, as: path)
-                if r.password != nil {
-                    guard !path.contains("\n"), !path.contains("\r") else { throw ArchiveIssue.ambiguousMember }
-                    expected[path] = folder ? -1 : size
-                }
-                let target = stage.appendingPathComponent(path, isDirectory: folder)
-                if folder {
-                    guard mkdir(target.path, 0o700) == 0 else { throw ArchiveIssue.output }
-                } else {
-                    let fd = open(target.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-                    guard fd >= 0 else { throw ArchiveIssue.output }
-                    let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-                    try streamInput(url, path, size, stamp) { try file.write(contentsOf: $0) }
-                    try file.close()
-                    if let date { try fm.setAttributes([.modificationDate: date], ofItemAtPath: target.path) }
-                }
-                written += 1
-            }
-            guard written == count, meter.value == total else { throw ArchiveIssue.changed }
-            func phase(_ name: String) throws {
-                try Task.checkCancellation()
-                progress(.init(name: name, bytes: total, total: nil, rate: 0))
-                try Task.checkCancellation()
-            }
-            try phase(tr("正在创建 7z…", "Creating 7z…"))
-            try sevenZipWriter.createArchive(from: stage, to: tmp, level: r.level,
-                                             password: r.password, encryptFilenames: r.encryptFilenames,
-                                             verify: r.verify) {
-                // Remove the uncompressed staging tree as soon as the writer exits.
-                try fm.removeItem(at: stage)
-                try phase(tr("正在校验…", "Verifying…"))
-            }
-            guard try ProtectedFormat.detect(tmp) == .sevenZip else { throw ArchiveIssue.damaged }
-            if let password = r.password {
-                guard let protectedDecoder else { throw ArchiveIssue.helperUnavailable }
-                let listing = try ProtectedCatalog.open(.init(tmp, directoryPassword: r.encryptFilenames ? password : nil),
-                                                        format: .sevenZip, decoder: protectedDecoder)
-                for item in listing.items {
-                    try Task.checkCancellation()
-                    let actual: Int64 = item.type == .folder ? -1 : item.size
-                    guard item.type != .other, expected.removeValue(forKey: item.name) == actual,
-                          actual <= 0 || item.encrypted else { throw ArchiveIssue.damaged }
-                }
-                guard expected.isEmpty else { throw ArchiveIssue.damaged }
-            }
-            try inputs.validateAll()
-            return .init(url: try work.commit(tmp, name: r.destination.lastPathComponent, directory: false),
-                         skipped: skipped, renamed: renamed)
         }
 
         // Own the descriptor even if libarchive enters a fatal state and skips its close callback.

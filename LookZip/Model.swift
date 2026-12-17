@@ -25,13 +25,14 @@ import UniformTypeIdentifiers
     @Published private(set) var paging = false
     let files = ListingView(.files), sidebar = ListingView(.sidebar), engine: LibArchiveEngine = {
         let helper = SevenZipProcessRunner.bundled()
-        return LibArchiveEngine(deflate64: helper, protectedDecoder: helper, sevenZipWriter: helper)
+        return LibArchiveEngine(deflate64: helper, protectedDecoder: helper, sevenZipWriter: helper?.canWriteSevenZip == true ? helper : nil)
     }()
     let windowAnchor = NSView()
     private var pendingDrop: Task<Void, Never>?
     private var savePanel: NSSavePanel?
     private var transferID = UUID()
-    private var index = ArchiveIndex(), scan: Task<Void, Never>?, search: Task<Void, Never>?,
+    private(set) var index: ArchiveIndex?
+    private var scan: Task<Void, Never>?, search: Task<Void, Never>?,
         operation: Task<Void, Never>?, order = ListingSort.name, ascending = true
     init(cleanAbandoned: Bool = true) {
         if cleanAbandoned { LibArchiveEngine.cleanAbandonedTasks() }
@@ -68,7 +69,7 @@ import UniformTypeIdentifiers
         pageNumber = 0
         hasNext = false
         paging = false
-        index = ArchiveIndex()
+        index = nil
         files.reset()
         sidebar.reset()
         source = nil
@@ -112,10 +113,12 @@ import UniformTypeIdentifiers
         if !reload { encoding = .automatic }
         let selectedEncoding = encoding
         scan = Task {
+            // A cancelled scan may finish after another archive has started loading.
+            defer { if !Task.isCancelled { scan = nil } }
             var password: String?
             while !Task.isCancelled {
+                // Only a completed scan should keep its index alive in the window.
                 let db = ArchiveIndex()
-                index = db
                 let request = ArchiveScanRequest(url, encoding: selectedEncoding, directoryPassword: password)
                 do {
                     var seen = 0
@@ -130,10 +133,11 @@ import UniformTypeIdentifiers
                                 status = tr("已读取 \(seen) 项", "Read \(seen) items")
                             }
                         case .finished(let s):
-                            let folders = await db.directories()
+                            let folders = try await db.directoryPage(parent: "", showJunk: showJunk)
                             try Task.checkCancellation()
+                            index = db
                             summary = s
-                            sidebar.append(folders, showJunk: showJunk)
+                            sidebar.setSidebar(index: db, page: folders, showJunk: showJunk)
                             status = ""
                             loading = false
                             refresh()
@@ -168,13 +172,11 @@ import UniformTypeIdentifiers
     func refresh() { loadPage(0) }
 
     func loadPage(_ number: Int) {
-        guard number >= 0 else { return }
+        guard number >= 0, source != nil, !loading, errorText.isEmpty, let db = index else { return }
         search?.cancel()
         files.reset()
         selection = []
-        guard source != nil, !loading else { return }
         paging = true
-        let db = index
         search = Task {
             do {
                 if !query.isEmpty { try await Task.sleep(for: .milliseconds(120)) }
@@ -337,8 +339,8 @@ import UniformTypeIdentifiers
     let password = NSSecureTextField()
     let confirmation = NSSecureTextField()
     private let hint = NSTextField(wrappingLabelWithString: tr(
-        "创建 7z 时，目标磁盘会暂存一份未加密的文件副本。任务结束后会清理副本。",
-        "LookZip stores an unencrypted copy on the destination disk while creating a 7z and removes it when the task ends."))
+        "直接读取源文件进行压缩，完成前请勿移动或修改文件。",
+        "LookZip reads the original files directly. Keep them in place and unchanged until compression finishes."))
 
     private final class OptionsView: NSView {
         var contentSize = NSSize.zero {

@@ -21,12 +21,18 @@ final class PreviewViewController: NSViewController, @preconcurrency QLPreviewin
         callback?(nil)
     }
 
-    private func stopPreview() {
+    private func stopPreview(clearContent: Bool = false) {
         generation = UUID()
         timer?.cancel()
         scan?.cancel()
         timer = nil
         scan = nil
+        if clearContent {
+            list.reset()
+            titleLabel.stringValue = ""
+            detail.stringValue = ""
+            icon.image = nil
+        }
         signalReady()
     }
 
@@ -105,6 +111,6 @@ final class PreviewViewController: NSViewController, @preconcurrency QLPreviewin
     }
     override func viewDidDisappear() {
         super.viewDidDisappear()
-        stopPreview()
+        stopPreview(clearContent: true)
     }
 }

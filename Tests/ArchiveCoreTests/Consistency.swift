@@ -63,7 +63,7 @@ func canonicalDirectoryKeys(threshold: Int) async throws {
             size: 1, compressedSize: nil, modifiedDate: nil, isEncrypted: false)
         try await index.insert([e])
     }
-    #expect(await index.directories().count == 1)
+    #expect(try await index.directories().count == 1)
     for parent in ["é", "e\u{301}"] {
         let rows = try await index.rows(parent: parent)
         #expect(rows.map(\.rawPath) == paths.map { Data($0.utf8) })
@@ -82,4 +82,35 @@ func canonicalDirectoryKeys(threshold: Int) async throws {
     try manifest.validateAll()
     try Data("other".utf8).write(to: b, options: .atomic)
     #expect(throws: ArchiveIssue.changed) { try manifest.validateAll() }
+}
+
+@Test(arguments: [0, 1, 2])
+func manifestCanonicalKeysAcrossSpill(threshold: Int) throws {
+    let f = try Fixture()
+    let manifest = InputManifest(threshold: threshold)
+    let files = try [f.make("cafe\u{301}.txt"), f.make("re\u{301}sume\u{301}.txt")]
+    for file in files {
+        try manifest.record(file, as: file.lastPathComponent, stamp: ArchiveSnapshot.read(file))
+    }
+    for file in files {
+        for key in [file.lastPathComponent, file.lastPathComponent.precomposedStringWithCanonicalMapping] {
+            let stamp = try manifest.validate(file, as: key)
+            #expect(stamp == (try ArchiveSnapshot.read(file)))
+        }
+    }
+    try manifest.validateAll()
+}
+
+@Test func zipDecomposedNameAfterSpill() async throws {
+    let f = try Fixture()
+    let first = try f.make("cafe\u{301}.txt", "original")
+    let folder = f.url("many")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    for i in 0..<4095 { try Data().write(to: folder.appendingPathComponent("item-\(i)")) }
+    let archive = try await f.engine.create(request: .init([first, folder], to: f.url("all.zip"))).url
+    let entries = try await f.entries(archive)
+    #expect(entries.count == 4097)
+    let item = try #require(entries.first { $0.path == "café.txt" })
+    let output = try await f.engine.extract(request: .init(.init(archive), to: f.root, ids: [item.id])).url
+    #expect(try Data(contentsOf: output.appendingPathComponent(item.path)) == Data("original".utf8))
 }

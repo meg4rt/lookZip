@@ -2,6 +2,22 @@ import Foundation
 
 /// Parse complete lines directly from stdout. Only the final partial line crosses a read.
 final class ProtectedListingParser {
+    private let format: ProtectedFormat
+    private var count = 0
+    private var expected: [String: Int64]?
+
+    init(format: ProtectedFormat) {
+        self.format = format
+    }
+
+    // Consume the caller's dictionary without triggering copy-on-write. Each
+    // successful lookup removes one entry, so duplicates and omissions both fail.
+    convenience init(verifying input: inout [String: Int64]) {
+        self.init(format: .sevenZip)
+        expected = input
+        input = [:]
+    }
+
     private var pending = Data()
     private var total = 0
     private var items: [ProtectedCatalog.Item] = []
@@ -17,7 +33,7 @@ final class ProtectedListingParser {
     private var lastDate: (String, Date?)?
 
     func feed(_ chunk: UnsafeRawBufferPointer) throws {
-        guard chunk.count <= (8 << 20) - total else { throw ArchiveIssue.helperLimit }
+        guard chunk.count <= ProtectedCatalogLimits.listingBytes(for: format) - total else { throw ArchiveIssue.helperLimit }
         total += chunk.count
         var start = 0
         while start < chunk.count {
@@ -40,43 +56,53 @@ final class ProtectedListingParser {
         }
     }
 
-    func finish(format: ProtectedFormat) throws -> ProtectedCatalog {
+    func finish() throws -> ProtectedCatalog {
         if !pending.isEmpty { try line(pending) }
         try finishItem()
+        if let expected, !expected.isEmpty { throw ArchiveIssue.damaged }
         return ProtectedCatalog(format: format, items: items)
     }
 
-    private func line<B: Collection>(_ bytes: B) throws where B.Element == UInt8 {
-        if bytes.isEmpty || (bytes.count == 1 && bytes.first == 13) {
+    private func line<B: RandomAccessCollection>(_ bytes: B) throws where B.Element == UInt8 {
+        let line = bytes.dropLast(bytes.last == 13 ? 1 : 0)
+        if line.isEmpty {
             try finishItem()
             return
         }
-        guard var text = String(bytes: bytes, encoding: .utf8) else { throw ArchiveIssue.encoding }
-        if text.last == "\r" { text.removeLast() }
-        if items.isEmpty && fields.isEmpty && !sawPrompt && text == "Enter password:" {
+        if count == 0 && fields.isEmpty && !sawPrompt && line.elementsEqual("Enter password:".utf8) {
             sawPrompt = true
             return
         }
-        guard let sep = text.range(of: " = ") else { throw ArchiveIssue.damaged }
-        let key = String(text[..<sep.lowerBound])
+        // A leading combining mark can form a grapheme with the separator's last space.
+        // Field keys never contain '='. Leave all subsequent '=' bytes in the value.
+        guard let equals = line.firstIndex(of: 0x3d), equals != line.startIndex else {
+            throw ArchiveIssue.damaged
+        }
+        let left = line.index(before: equals)
+        let right = line.index(after: equals)
+        guard right != line.endIndex, line[left] == 0x20, line[right] == 0x20 else {
+            throw ArchiveIssue.damaged
+        }
+        guard let key = String(bytes: line[..<left], encoding: .utf8),
+              let value = String(bytes: line[line.index(after: right)...], encoding: .utf8)
+        else { throw ArchiveIssue.encoding }
         guard fields.isEmpty ? key == "Path" : key != "Path", fields[key] == nil else {
             throw ArchiveIssue.ambiguousMember
         }
         guard fields.count < 128 else { throw ArchiveIssue.helperLimit }
-        fields[key] = String(text[sep.upperBound...])
+        fields[key] = value
     }
 
     private func finishItem() throws {
         guard !fields.isEmpty else { return }
         defer { fields.removeAll(keepingCapacity: true) }
-        guard items.count < 50_000 else { throw ArchiveIssue.helperLimit }
+        guard count < ProtectedCatalogLimits.entries else { throw ArchiveIssue.helperLimit }
         guard let name = fields["Path"], let sizeText = fields["Size"],
             let size = Int64(sizeText), size >= 0, let flag = fields["Encrypted"],
             flag == "+" || flag == "-"
         else { throw ArchiveIssue.damaged }
         let path = try checkedPath(name)
         guard !path.isEmpty, name == path, !name.contains("\r") else { throw ArchiveIssue.unsafe }
-        guard names.insert(name).inserted else { throw ArchiveIssue.ambiguousMember }
         let attrs = fields["Attributes"] ?? ""
         let special =
             ["Symbolic Link", "Hard Link", "Copy Link"].contains { !(fields[$0] ?? "").isEmpty }
@@ -90,6 +116,14 @@ final class ProtectedListingParser {
         let crcText = fields["CRC"] ?? ""
         let crc = UInt32(crcText, radix: 16)
         guard crcText.isEmpty || (crc != nil && crcText.count == 8) else { throw ArchiveIssue.damaged }
+        count += 1
+        if expected != nil {
+            guard !special, !folder || size == 0,
+                  expected?.removeValue(forKey: name) == (folder ? -1 : size),
+                  size == 0 || flag == "+" else { throw ArchiveIssue.damaged }
+            return
+        }
+        guard names.insert(name).inserted else { throw ArchiveIssue.ambiguousMember }
         var date: Date?
         if let modified = fields["Modified"], !modified.isEmpty {
             let value = String(modified.prefix(19))
@@ -100,7 +134,7 @@ final class ProtectedListingParser {
         }
         items.append(
             .init(
-                id: UInt64(items.count + 1), name: name,
+                id: UInt64(count), name: name,
                 type: special ? .other : (folder ? .folder : .file), size: size,
                 packed: fields["Packed Size"].flatMap { Int64($0) }, date: date,
                 encrypted: flag == "+", crc: crc))

@@ -20,8 +20,27 @@ public func describe(_ summary: ArchiveSummary) -> String {
     private final class Node {
         let entry: ArchiveEntry
         var children = [Node]()
-        init(_ entry: ArchiveEntry) { self.entry = entry }
+        enum Action { case loading, more, retry }
+        let action: Action?
+        var load: Task<Void, Never>?
+        init(_ entry: ArchiveEntry) {
+            self.entry = entry
+            action = nil
+        }
+        init(action: Action) {
+            self.action = action
+            entry = .directory("", id: 0)
+        }
+        func discardChildren() {
+            load?.cancel()
+            load = nil
+            for child in children { child.discardChildren() }
+            children = []
+        }
     }
+    private var sidebarIndex: ArchiveIndex?
+    private var showJunk = false
+    private var rootLoad: Task<Void, Never>?
     private var roots = [Node](), directories = [String: Node]()
     private let table = NSOutlineView()
     private let mode: Mode
@@ -76,10 +95,95 @@ public func describe(_ summary: ArchiveSummary) -> String {
     public func reset() {
         updating = true
         defer { updating = false }
+        rootLoad?.cancel()
+        rootLoad = nil
+        if sidebarIndex != nil { for node in roots { node.discardChildren() } }
+        sidebarIndex = nil
         roots = []
         directories = [:]
         table.reloadData()
     }
+    public func setSidebar(index: ArchiveIndex, page: DirectoryPage, showJunk: Bool) {
+        reset()
+        sidebarIndex = index
+        self.showJunk = showJunk
+        display(page, under: nil, offset: 0)
+        if roots.count == 1, let root = roots.first, !root.children.isEmpty {
+            table.expandItem(root)
+        }
+    }
+
+    private func display(_ page: DirectoryPage, under parent: Node?, offset: Int) {
+        updating = true
+        defer { updating = false }
+        var children = Array((parent?.children ?? roots).prefix(offset))
+        for entry in page.entries {
+            let node = Node(entry)
+            // AppKit needs a child to display the disclosure triangle before expansion.
+            if page.expandable.contains(entry.path) { node.children = [Node(action: .loading)] }
+            children.append(node)
+        }
+        if page.hasNext { children.append(Node(action: .more)) }
+        if let parent {
+            parent.children = children
+            table.reloadItem(parent, reloadChildren: true)
+        } else {
+            roots = children
+            table.reloadData()
+        }
+    }
+
+    private func loadChildren(of parent: Node?, offset: Int) {
+        guard let index = sidebarIndex else { return }
+        if let parent {
+            guard parent.load == nil else { return }
+        } else if rootLoad != nil { return }
+        let path = parent?.entry.path ?? ""
+        let task = Task { [weak self, weak parent, showJunk] in
+            do {
+                let page = try await index.directoryPage(parent: path, showJunk: showJunk, offset: offset)
+                guard let self, !Task.isCancelled, self.sidebarIndex === index else { return }
+                if let parent { parent.load = nil } else { self.rootLoad = nil }
+                self.display(page, under: parent, offset: offset)
+            } catch {
+                guard let self, !Task.isCancelled, self.sidebarIndex === index else { return }
+                if let parent {
+                    parent.load = nil
+                    parent.children = Array(parent.children.prefix(offset)) + [Node(action: .retry)]
+                    self.table.reloadItem(parent, reloadChildren: true)
+                } else {
+                    self.rootLoad = nil
+                    self.roots = Array(self.roots.prefix(offset)) + [Node(action: .retry)]
+                    self.table.reloadData()
+                }
+            }
+        }
+        if let parent { parent.load = task } else { rootLoad = task }
+    }
+
+    public func outlineViewItemDidExpand(_ notification: Notification) {
+        guard sidebarIndex != nil, let node = notification.userInfo?["NSObject"] as? Node,
+              node.children.first?.action == .loading else { return }
+        loadChildren(of: node, offset: 0)
+    }
+
+    public func outlineViewItemDidCollapse(_ notification: Notification) {
+        guard sidebarIndex != nil, let node = notification.userInfo?["NSObject"] as? Node else { return }
+        node.discardChildren()
+        node.children = [Node(action: .loading)]
+    }
+
+    public func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
+        guard let node = item as? Node, let action = node.action else { return true }
+        if action != .loading {
+            let parent = outlineView.parent(forItem: node) as? Node
+            let siblings = parent?.children ?? roots
+            guard siblings.last === node else { return false }
+            loadChildren(of: parent, offset: siblings.count - 1)
+        }
+        return false
+    }
+
     public func setFiles(_ entries: [ArchiveEntry]) {
         updating = true
         defer { updating = false }
@@ -122,7 +226,10 @@ public func describe(_ summary: ArchiveSummary) -> String {
     }
     public func outlineViewSelectionDidChange(_ notification: Notification) {
         if !updating {
-            onSelect?(table.selectedRowIndexes.compactMap { (table.item(atRow: $0) as? Node)?.entry })
+            onSelect?(table.selectedRowIndexes.compactMap {
+                guard let node = table.item(atRow: $0) as? Node, node.action == nil else { return nil }
+                return node.entry
+            })
         }
     }
     public func outlineView(
@@ -137,6 +244,17 @@ public func describe(_ summary: ArchiveSummary) -> String {
         -> NSView?
     {
         guard let node = item as? Node, let id = tableColumn?.identifier else { return nil }
+        if let action = node.action {
+            let message: String
+            switch action {
+            case .loading: message = tr("正在读取…", "Loading…")
+            case .more: message = tr("显示更多文件夹…", "Show More Folders…")
+            case .retry: message = tr("读取失败，点击重试", "Failed to load. Click to retry.")
+            }
+            let label = NSTextField(labelWithString: message)
+            label.textColor = action == .loading ? .secondaryLabelColor : .linkColor
+            return label
+        }
         let e = node.entry
         let cell: NSTableCellView
         if let reused = table.makeView(withIdentifier: id, owner: self) as? NSTableCellView {

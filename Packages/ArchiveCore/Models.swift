@@ -5,7 +5,7 @@ public func tr(_ zh: String, _ en: String) -> String {
     Locale.preferredLanguages.first?.hasPrefix("zh") == true ? zh : en
 }
 public enum ArchiveIssue: Error, LocalizedError, Equatable {
-    case nothingToEncrypt, damaged, password, unsupported, unsafe, capacity, excessive, changed, encoding, index, empty, output,
+    case protectedWriteLimit, manifestLimit, nothingToEncrypt, damaged, password, unsupported, unsafe, capacity, excessive, changed, encoding, index, empty, output,
         invalidSelection, helperUnavailable, helperTimeout, helperFailure, helperLimit, invalidPassphrase, encryptedDirectory, ambiguousMember, missingVolume, openFirstVolume
     public var errorDescription: String? {
         switch self {
@@ -33,6 +33,12 @@ public enum ArchiveIssue: Error, LocalizedError, Equatable {
         case .helperUnavailable: tr("此压缩方法需要 7-Zip 辅助程序。", "This method requires the 7-Zip helper.")
         case .helperTimeout: tr("处理超时，已取消操作。", "Archive operation timed out.")
         case .helperFailure: tr("辅助程序异常退出，操作已停止。", "The archive helper exited unexpectedly.")
+        case .protectedWriteLimit:
+            tr("加密 7z 最多支持 10 万项，预计目录清单不能超过 64 MiB。请分批压缩或缩短路径。",
+               "Encrypted 7z supports up to 100,000 entries and a 64 MiB estimated listing. Split the job or shorten the paths.")
+        case .manifestLimit:
+            tr("7z 输入清单超过 64 MiB 或 100 万项。请分批压缩或缩短路径。",
+               "The 7z input manifest exceeds 64 MiB or 1,000,000 items. Split the job or shorten the paths.")
         case .helperLimit: tr("辅助程序输出超过允许大小。", "Archive helper output exceeded the limit.")
         case .invalidPassphrase: tr("密码需为 1 至 511 个 UTF-8 字节，不能含换行或空字符。", "Use 1–511 UTF-8 bytes without line breaks or null characters.")
         case .invalidSelection: tr("选择的文件不存在，请重新打开压缩包。", "Selection unavailable. Reopen the archive.")
@@ -157,7 +163,16 @@ public struct ExtractionRequest: Sendable {
         self.allowLarge = allowLarge
     }
     func includes(_ e: ArchiveEntry) -> Bool {
-        ids == nil || ids!.contains(e.id) || folders.contains { e.path == $0 || e.path.hasPrefix($0 + "/") }
+        guard let ids, !ids.contains(e.id) else { return true }
+        guard !folders.isEmpty else { return false }
+        if folders.contains(e.path) { return true }
+        // A leading combining mark can join the preceding slash into one Character.
+        // Split at actual separators, then use String equality for NFC/NFD equivalents.
+        let bytes = e.path.utf8
+        for i in bytes.indices where bytes[i] == 0x2f {
+            if folders.contains(String(decoding: bytes[..<i], as: UTF8.self)) { return true }
+        }
+        return false
     }
 }
 public enum CreationFormat: String, Sendable { case zip, sevenZip = "7z" }
@@ -167,9 +182,12 @@ public enum ZIPEncryption: String, Sendable, CaseIterable {
     case zipCrypto = "zipcrypt"
 }
 
+public enum SevenZipPhase: Sendable { case writing, verifying }
+
 public protocol SevenZipWriter: Sendable {
-    func createArchive(from directory: URL, to output: URL, level: Int, password: String?,
-                       encryptFilenames: Bool, verify: Bool, verifying: () throws -> Void) throws
+    func createArchive(_ manifest: SevenZipManifest, to output: URL, level: Int, password: String?,
+                       encryptFilenames: Bool, verify: Bool,
+                       progress: (SevenZipPhase, Int64) throws -> Void) throws
 }
 
 public struct CompressionRequest: Sendable {

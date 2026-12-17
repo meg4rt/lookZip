@@ -4,7 +4,7 @@
 
 LookZip is a native macOS archive manager. Select an archive in Finder and press **Space** to inspect its directory tree with Quick Look. Open it in LookZip to search for a file, extract one folder, or unpack the entire archive. You can also create and verify ZIP files.
 
-**1.0.11 developer preview** · macOS 14+ · Apple Silicon and Intel · English and Simplified Chinese
+**1.0.13 developer preview** · macOS 14+ · Apple Silicon and Intel · English and Simplified Chinese
 
 > The app and preview extension build for both architectures. Testing so far covers Apple Silicon and selected x86_64 commands under Rosetta. Physical Intel Macs, older macOS releases, and Finder integration still need end-to-end verification.
 
@@ -30,11 +30,11 @@ To protect a ZIP, press **⌘N**, select the files, then turn on **Encrypt with 
 
 Encrypted RAR and 7z, split archives, and Deflate64 extraction are outside the standard build. Support for individual compression methods varies. LookZip skips links and does not preserve all macOS permissions, ACLs, or extended attributes. Use it for documents and data rather than full system backups.
 
-### Local 1.0.11 experiment
+### Local 1.0.13 experiment
 
 The [7zz test build](Docs/构建发布指南.md#本地-7zz-试验版) adds Deflate64 extraction, encrypted RAR and 7z reading, and selected split archives in the app. Press **⌘N**, select the inputs, then choose **7z** in the save panel. Turn on **Encrypt with password**. **Encrypt filenames** is selected by default and can be turned off. ZIP remains the default. Quick Look runs without 7zz.
 
-**Allow space for the original data plus the archive.** Even with encryption enabled, LookZip temporarily copies the inputs in plaintext to a private folder on the destination volume. It removes the copy after compression or during error and cancellation cleanup. An interrupted process can leave temporary files behind.
+**7z creation reads the originals directly.** Keep the inputs in place until verification finishes. The local test build uses a separate native 7-Zip writer, shows progress for compression and full verification, and stores only the temporary archive and transaction metadata on the destination. Encrypted 7z creation checks the estimated directory size before writing. The helper accepts up to 100,000 entries and 64 MiB of listing text for single-volume 7z archives. RAR and split 7z listings retain the 32 MiB limit.
 
 ## Install
 
@@ -127,4 +127,4 @@ The detailed engineering notes are in Chinese. See the [roadmap](Docs/项目开�
 
 When [reporting a problem](https://github.com/meg4rt/lookZip/issues), include your macOS version, chip, LookZip version, archive format, and the steps to reproduce it. For a preview problem, mention whether the same file opens in the app. Share only non-sensitive samples and omit passwords.
 
-See the [third-party notices](Docs/第三方许可说明.md) and [libarchive license](Vendor/Licenses/libarchive.txt). The [7-Zip comparison](Docs/7-Zip与libarchive实测评估.md) documents an independent evaluation. LookZip 1.0.11 does not bundle 7zz.
+See the [third-party notices](Docs/第三方许可说明.md) and [libarchive license](Vendor/Licenses/libarchive.txt). The [7-Zip comparison](Docs/7-Zip与libarchive实测评估.md) documents an independent evaluation. The standard build omits both 7-Zip helpers.

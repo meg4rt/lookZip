@@ -20,7 +20,7 @@ stage="$tmp/stage"
 mkdir "$stage"
 ditto --norsrc --noextattr "$app" "$stage/LookZip.app"
 ln -s /Applications "$stage/Applications"
-for component in "$stage/LookZip.app" "$stage/LookZip.app/Contents/PlugIns/LookZipPreview.appex" "$stage/LookZip.app/Contents/Helpers/7zz"; do
+for component in "$stage/LookZip.app" "$stage/LookZip.app/Contents/PlugIns/LookZipPreview.appex" "$stage/LookZip.app/Contents/Helpers/7zz" "$stage/LookZip.app/Contents/Helpers/LookZip7z"; do
   codesign --verify --strict --all-architectures -R="certificate leaf = H\"$identity\"" "$component"
 done
 codesign --verify --strict --deep "$stage/LookZip.app"
@@ -34,7 +34,7 @@ hdiutil attach -readonly -nobrowse -mountpoint "$tmp/volume" "$tmp/$dmg"
 mounted=1
 bundle="$tmp/volume/LookZip.app"
 extension="$bundle/Contents/PlugIns/LookZipPreview.appex"
-for component in "$bundle" "$extension" "$bundle/Contents/Helpers/7zz"; do
+for component in "$bundle" "$extension" "$bundle/Contents/Helpers/7zz" "$bundle/Contents/Helpers/LookZip7z"; do
   codesign --verify --strict --all-architectures -R="certificate leaf = H\"$identity\"" "$component"
 done
 codesign --verify --strict --deep "$bundle"

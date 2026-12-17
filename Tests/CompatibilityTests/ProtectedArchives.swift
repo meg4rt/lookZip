@@ -235,17 +235,17 @@ private struct UnexpectedHelper: ProtectedArchiveDecoder {
         "\nEnter password:\nPath = 资料/文件🌍\r\nSize = 9\r\nEncrypted = +\r\nCRC = 00000000\r\n\r\nPath = second\nSize = 0\nEncrypted = -"
             .utf8)
     for n in [1, 2, 7, 37, 1024] {
-        let parser = ProtectedListingParser()
+        let parser = ProtectedListingParser(format: .sevenZip)
         try listing.withUnsafeBytes { raw in
             for i in stride(from: 0, to: raw.count, by: n) {
                 try parser.feed(UnsafeRawBufferPointer(rebasing: raw[i..<min(i + n, raw.count)]))
             }
         }
-        let items = try parser.finish(format: .sevenZip).items
+        let items = try parser.finish().items
         #expect(items.map(\.name) == ["资料/文件🌍", "second"])
         #expect(items.first?.entry.rawPath == Data("资料/文件🌍".utf8))
     }
-    let parser = ProtectedListingParser()
+    let parser = ProtectedListingParser(format: .sevenZip)
     let huge = Data(repeating: 65, count: 131073)
     #expect(throws: ArchiveIssue.helperLimit) { try huge.withUnsafeBytes { try parser.feed($0) } }
 }
@@ -303,4 +303,28 @@ private struct DamagedListing: ProtectedArchiveDecoder {
     bytes[15] ^= 1
     try bytes.write(to: first)
     #expect(throws: ArchiveIssue.damaged) { _ = try ArchiveSnapshot.archive(first) }
+}
+
+@Test(arguments: ["\u{301}name", "\u{FE0F}File", "\u{301}a = b"])
+func protectedLeadingMark(name: String) throws {
+    let data = Data("Path = \(name)\r\nSize = 4\r\nEncrypted = +\r\n\r\n".utf8)
+    var expected: [String: Int64] = [name: 4]
+    let parser = ProtectedListingParser(format: .sevenZip)
+    let verifier = ProtectedListingParser(verifying: &expected)
+    try data.withUnsafeBytes { raw in
+        for i in raw.indices {
+            let byte = UnsafeRawBufferPointer(rebasing: raw[i...i])
+            try parser.feed(byte)
+            try verifier.feed(byte)
+        }
+    }
+    let result = try parser.finish()
+    #expect(result.items.map { Data($0.name.utf8) } == [Data(name.utf8)])
+    _ = try verifier.finish()
+}
+
+@Test func protectedInvalidFieldUTF8() {
+    for bytes in [Data("Path = ".utf8) + [0xff], Data([0xff]) + Data(" = value".utf8)] {
+        #expect(throws: ArchiveIssue.encoding) { try ProtectedCatalog.parse(bytes, format: .sevenZip) }
+    }
 }

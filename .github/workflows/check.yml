@@ -15,6 +15,11 @@ jobs:
       - run: Scripts/test.sh -c release
         env:
           LOOKZIP_EXPECT_ENGINE: ${{ matrix.engine }}
+      - name: Check native 7z allocations and file descriptors
+        if: matrix.engine == 'pinned'
+        run: |
+          mkdir -p .build/native-check
+          LOOKZIP_SIGNING=adhoc Scripts/build-native-sevenzip.sh .build/native-check
       - run: bash Scripts/check-cancellation.sh
       - run: bash Scripts/check-catalog.sh
       - run: LOOKZIP_SIGNING=adhoc Scripts/build.sh

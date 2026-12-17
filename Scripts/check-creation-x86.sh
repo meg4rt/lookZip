@@ -7,6 +7,8 @@ source "$(dirname "$0")/env.sh"
 scratch=$(mktemp -d "$LOOKZIP_BUILD/intel-creation.XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 lipo "$LOOKZIP_TEST_7ZZ" -thin x86_64 -output "$scratch/7zz"
+lipo "$(dirname "$LOOKZIP_TEST_7ZZ")/LookZip7z" -thin x86_64 -output "$scratch/LookZip7z"
+codesign --verify --strict "$scratch/LookZip7z"
 codesign --verify --strict "$scratch/7zz"
 args=(-c release --triple x86_64-apple-macosx14.0)
 spm build "${args[@]}" --target ArchiveCore

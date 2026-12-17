@@ -53,3 +53,86 @@ import Testing
         #expect(controller == nil)
     }
 }
+
+@MainActor @Test func failedScanDiscardsPartialIndex() async throws {
+    let f = try Fixture()
+    let folder = f.url("many")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    for i in 0..<210 { try Data().write(to: folder.appendingPathComponent("item-\(i)")) }
+    let valid = try await f.engine.create(request: .init([folder], to: f.url("valid.zip"))).url
+    var data = try Data(contentsOf: valid)
+    // One 200-entry batch reaches the model before the last directory record fails.
+    let last = try #require(data.range(of: Data([0x50, 0x4b, 1, 2]), options: .backwards))
+    data[last.lowerBound] = 0
+    let damaged = f.url("damaged.zip")
+    try data.write(to: damaged)
+    let model = Model(cleanAbandoned: false)
+    defer { model.close() }
+    func waitForScan() async throws {
+        for _ in 0..<500 where model.loading || model.paging {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(!model.loading && !model.paging)
+    }
+    model.open(damaged)
+    try await waitForScan()
+    #expect(model.errorText == ArchiveIssue.damaged.localizedDescription)
+    #expect(model.index == nil)
+    model.query = "item"
+    model.refresh()
+    #expect(!model.paging)
+    model.open(valid)
+    try await waitForScan()
+    #expect(model.errorText.isEmpty && model.summary.files == 210)
+    #expect(model.index != nil)
+}
+
+@MainActor @Test func hiddenPreviewDropsRowsAndCanBeReused() async throws {
+    let f = try Fixture()
+    let src = try f.make("item.txt")
+    let url = try await f.engine.create(request: .init([src], to: f.url("one.zip"))).url
+    let preview = PreviewViewController()
+    preview.loadViewIfNeeded()
+    let outlines = preview.view.subviews.compactMap { ($0 as? NSScrollView)?.documentView as? NSOutlineView }
+    let table = try #require(outlines.first)
+    for _ in 0..<3 {
+        var callbacks = 0
+        preview.preparePreviewOfFile(at: url) { _ in callbacks += 1 }
+        for _ in 0..<200 where callbacks == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(table.numberOfRows == 1)
+        preview.viewDidDisappear()
+        await Task.yield()
+        #expect(callbacks == 1)
+        #expect(table.numberOfRows == 0)
+    }
+}
+
+@MainActor @Test func sidebarLoadsPagesAndReleasesCollapsedBranches() async throws {
+    let model = Model(cleanAbandoned: false)
+    defer { model.close() }
+    let index = ArchiveIndex(threshold: 3)
+    let entries = (1...205).map { ArchiveEntry.directory("root/item\($0)", id: UInt64($0)) }
+    try await index.insert(entries)
+    let page = try await index.directoryPage(parent: "")
+    let sidebar = model.sidebar
+    let table = try #require(sidebar.documentView as? NSOutlineView)
+    func waitRows(_ count: Int) async throws {
+        for _ in 0..<300 where table.numberOfRows != count { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(table.numberOfRows == count)
+    }
+    sidebar.setSidebar(index: index, page: page, showJunk: false)
+    try await waitRows(202)
+    let root = try #require(table.item(atRow: 0))
+    let more = try #require(table.item(atRow: 201))
+    #expect(!sidebar.outlineView(table, shouldSelectItem: more))
+    try await waitRows(206)
+    table.collapseItem(root)
+    try await waitRows(1)
+    table.expandItem(root)
+    try await waitRows(202)
+    table.collapseItem(root)
+    table.expandItem(root)
+    model.close()
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(table.numberOfRows == 0)
+}

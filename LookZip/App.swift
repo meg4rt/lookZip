@@ -191,7 +191,11 @@ struct Transfer: View {
             Text(model.status).font(.headline)
             if let p = model.progress {
                 if let total = p.total, total > 0 {
-                    ProgressView(value: min(1, Double(p.bytes) / Double(total)))
+                    let fraction = min(1, Double(p.bytes) / Double(total))
+                    HStack {
+                        ProgressView(value: fraction)
+                        Text("\(Int(fraction * 100))%").monospacedDigit().frame(minWidth: 40, alignment: .trailing)
+                    }
                     Text(
                         bytes(p.bytes) + " / " + bytes(total) + "   ·   " + bytes(Int64(p.rate)) + "/s"
                             + (p.rate > 0

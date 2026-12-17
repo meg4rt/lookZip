@@ -133,19 +133,26 @@ final class InputManifest {
         items.removeAll()
     }
 
+    // Match Swift String equality for migrated and new keys without changing the source URL.
+    private func bindPath(_ path: String, to statement: OpaquePointer?) throws {
+        let copy = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        guard sqlite3_bind_text(statement, 1, path.precomposedStringWithCanonicalMapping, -1, copy) == SQLITE_OK
+        else { throw ArchiveIssue.index }
+    }
+
     private func write(_ path: String, _ item: Item) throws {
         let data = try encoder.encode(item)
         let copy = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         defer { sqlite3_reset(insert); sqlite3_clear_bindings(insert) }
-        guard sqlite3_bind_text(insert, 1, path, -1, copy) == SQLITE_OK,
-              data.withUnsafeBytes({ sqlite3_bind_blob(insert, 2, $0.baseAddress, Int32($0.count), copy) }) == SQLITE_OK,
+        try bindPath(path, to: insert)
+        guard data.withUnsafeBytes({ sqlite3_bind_blob(insert, 2, $0.baseAddress, Int32($0.count), copy) }) == SQLITE_OK,
               sqlite3_step(insert) == SQLITE_DONE else { throw ArchiveIssue.index }
     }
 
     func record(_ url: URL, as path: String, stamp: ArchiveSnapshot) throws {
         if db == nil && items.count >= threshold { try spill() }
         let item = Item(url: url, stamp: stamp)
-        if db != nil { try write(path.precomposedStringWithCanonicalMapping, item) }
+        if db != nil { try write(path, item) }
         else {
             guard items[path] == nil else { throw ArchiveIssue.changed }
             items[path] = item
@@ -161,9 +168,8 @@ final class InputManifest {
         let item: Item
         if db != nil {
             defer { sqlite3_reset(lookup); sqlite3_clear_bindings(lookup) }
-            let copy = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-            guard sqlite3_bind_text(lookup, 1, path.precomposedStringWithCanonicalMapping, -1, copy) == SQLITE_OK,
-                  sqlite3_step(lookup) == SQLITE_ROW else { throw ArchiveIssue.changed }
+            try bindPath(path, to: lookup)
+            guard sqlite3_step(lookup) == SQLITE_ROW else { throw ArchiveIssue.changed }
             item = try read(lookup)
         } else {
             guard let match = items[path] else { throw ArchiveIssue.changed }
@@ -196,5 +202,54 @@ final class InputManifest {
             try Task.checkCancellation()
             try item.stamp.validate(item.url, follow: false)
         }
+    }
+}
+
+/// Length-prefixed LZW1 records for the private writer. No file contents or passwords.
+public struct SevenZipManifest: Sendable {
+    private var protectedBudget: ProtectedCatalogLimits.WriterBudget?
+    init(encrypted: Bool) {
+        protectedBudget = encrypted ? .init() : nil
+    }
+
+    public private(set) var records = Data()
+    public private(set) var count: UInt32 = 0
+    public private(set) var bytes: Int64 = 0
+
+    mutating func append(_ url: URL, path: String, folder: Bool, size: Int64,
+                         stamp: ArchiveSnapshot) throws {
+        let source = url.path
+        guard source.utf8.count <= 65535, path.utf8.count <= 65535,
+              count < 1_000_000, records.count + source.utf8.count + path.utf8.count + 65 <= 64 << 20
+        else { throw ArchiveIssue.manifestLimit }
+        guard folder ? stamp.isDirectory : stamp.isRegular && stamp.size == size,
+              size >= 0, size <= Int64.max - bytes else { throw ArchiveIssue.changed }
+        try protectedBudget?.admit(path)
+        for field in [source, path] {
+            withUnsafeBytes(of: UInt32(field.utf8.count).littleEndian) { records.append(contentsOf: $0) }
+            records.append(contentsOf: field.utf8)
+        }
+        records.append(folder ? 1 : 0)
+        stamp.appendIdentity(to: &records, size: size)
+        count += 1
+        bytes += size
+    }
+}
+
+extension ArchiveSnapshot {
+    fileprivate var isDirectory: Bool { mode & 0o170000 == 0o040000 }
+    fileprivate var isRegular: Bool { mode & 0o170000 == 0o100000 }
+
+    fileprivate func appendIdentity(to data: inout Data, size: Int64) {
+        func put<T: FixedWidthInteger>(_ value: T) {
+            withUnsafeBytes(of: UInt64(truncatingIfNeeded: value).littleEndian) { data.append(contentsOf: $0) }
+        }
+        put(device)
+        put(inode)
+        put(size)
+        put(modified)
+        put(modifiedNS)
+        put(changed)
+        put(changedNS)
     }
 }
