@@ -12,6 +12,7 @@ public struct FinderSelection: Sendable {
             try Task.checkCancellation()
             guard url.isFileURL else { throw ArchiveIssue.invalidSelection }
             let item = url.standardizedFileURL
+            guard item.path != "/" else { throw ArchiveIssue.invalidSelection }
             let directory = (try? item.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]))
             var target = item
             if extracting {

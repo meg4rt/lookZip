@@ -58,3 +58,31 @@ import Testing
         #expect(entries.map(\.path) == [name + ".txt"])
     }
 }
+
+@MainActor @Test func finderBatchHundredArchives() async throws {
+    let f = try Fixture()
+    let inputs = try (1...100).map { try f.make("item-\($0).txt", "blob-\($0)") }
+    let jobs = BatchTaskCoordinator()
+    await withCheckedContinuation { done in jobs.submit(.eachZip, inputs) { done.resume() } }
+    let archives = inputs.map { $0.deletingPathExtension().appendingPathExtension("zip") }
+    try #require(archives.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+    await withCheckedContinuation { done in jobs.submit(.smart, archives) { done.resume() } }
+    for i in 1...100 {
+        #expect(try String(contentsOf: f.url("item-\(i) 2.txt"), encoding: .utf8) == "blob-\(i)")
+    }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: f.root.path).count == 300)
+}
+
+@MainActor @Test func finderServiceRegistration() throws {
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("LookZip/Info.plist")
+    let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil) as? [String: Any]
+    let services = try #require(plist?["NSServices"] as? [[String: Any]])
+    #expect(services.count == FinderAction.allCases.count)
+    #expect(Set(services.compactMap { $0["NSUserData"] as? String }) == Set(FinderAction.allCases.map(\.rawValue)))
+    let provider = FinderServiceProvider()
+    for service in services {
+        let action = try #require(service["NSMessage"] as? String)
+        #expect(provider.responds(to: NSSelectorFromString(action + ":userData:error:")))
+    }
+}

@@ -7,9 +7,10 @@ public func tr(_ zh: String, _ en: String) -> String {
 public enum ArchiveIssue: Error, LocalizedError, Equatable {
     case protectedWriteLimit, manifestLimit, nothingToEncrypt, damaged, password, unsupported, unsafe, capacity, excessive, changed, encoding, index, empty, output,
         invalidSelection, helperUnavailable, helperTimeout, helperFailure, helperLimit, invalidPassphrase, encryptedDirectory, ambiguousMember, missingVolume, openFirstVolume
-    case volumeAccess, noExtractableItems, conflict, passwordOrDamaged, fileLimit, unsupportedSolidRAR, splitZIP, volumeLimit, invalidVolumeSize
+    case rarVolumePreview, volumeAccess, noExtractableItems, conflict, passwordOrDamaged, fileLimit, unsupportedSolidRAR, splitZIP, volumeLimit, invalidVolumeSize
     public var errorDescription: String? {
         switch self {
+        case .rarVolumePreview: tr("分卷 RAR 请使用 LookZip 主应用打开。", "Open multipart RAR archives in LookZip.")
         case .volumeAccess: tr("快速预览无法访问其他分卷，请使用 LookZip 打开。", "Quick Look cannot access the other volumes. Open in LookZip.")
         case .noExtractableItems: tr("没有可解压的项目。", "No items to extract.")
         case .conflict: tr("已跳过同名项目。", "Skipped an existing destination.")

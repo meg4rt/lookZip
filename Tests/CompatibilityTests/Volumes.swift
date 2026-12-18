@@ -350,3 +350,51 @@ func volumeRead7zPreview() async throws {
     }
     #expect(names == ["data.bin"])
 }
+
+@Test(.enabled(if: tool != nil && ProcessInfo.processInfo.environment["LOOKZIP_DISK_TEST"] == "1"),
+      arguments: [CreationFormat.zip, .sevenZip])
+func volumePeakDisk(format: CreationFormat) async throws {
+    let f = try Fixture()
+    let engine = try volumeEngine()
+    let file = try f.make("sample.bin", "")
+    let handle = try FileHandle(forWritingTo: file)
+    for _ in 0..<342 { try handle.write(contentsOf: payload()) }
+    try handle.close()
+    let target = f.url("archive." + format.rawValue)
+    let root = f.root
+    let job = Task { try await engine.create(request: .init([file], to: target, level: 1, format: format, volumeSize: 8 << 20)) }
+    let meter = Task.detached { () -> Int64 in
+        var peak: Int64 = 0
+        while !Task.isCancelled {
+            let size = autoreleasepool { () -> Int64 in
+                var summed: Int64 = 0
+                let walk = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)
+                while let u = walk?.nextObject() as? URL {
+                    if u.lastPathComponent == "sample.bin" { continue }
+                    var info = stat()
+                    if lstat(u.path, &info) == 0 { summed += info.st_blocks * 512 }
+                }
+                return summed
+            }
+            peak = max(peak, size)
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return peak
+    }
+    defer { meter.cancel() }
+    let entry = try await job.value
+    let final = try ArchiveSnapshot.archive(entry.url).packedBytes
+    meter.cancel()
+    let peak = await meter.value
+    print("VOLUME_DISK", format, "peak", peak, "final", final)
+    #expect(peak >= final * 95 / 100 && peak <= final * 105 / 100)
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["LOOKZIP_RAR_FIXTURES"] != nil))
+func volumeReadRARPreviewFallback() async throws {
+    let root = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["LOOKZIP_RAR_FIXTURES"]))
+    let url = root.appendingPathComponent("rar5_multiarchive.part01.rar")
+    await #expect(throws: ArchiveIssue.rarVolumePreview) {
+        for try await _ in LibArchiveEngine().scan(request: .init(url, preview: true)) {}
+    }
+}

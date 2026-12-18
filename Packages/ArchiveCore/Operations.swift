@@ -292,11 +292,19 @@ extension LibArchiveEngine {
         var name = stem.lastPathComponent
         var isDirectory = true
         if r.strategy == .smart || r.filterJunk {
-            // Only inspect the first two direct children, including hidden files.
+            // Treat enumeration errors as failures. Never publish just the first item
+            // when the rest of the directory could not be inspected.
+            var enumerationError: Error?
             guard let children = FileManager.default.enumerator(at: payload, includingPropertiesForKeys: nil,
-                options: [.skipsSubdirectoryDescendants]) else { throw ArchiveIssue.output }
-            guard let first = children.nextObject() as? URL else { throw ArchiveIssue.noExtractableItems }
-            if r.strategy == .smart && children.nextObject() == nil {
+                options: [.skipsSubdirectoryDescendants], errorHandler: { _, error in
+                    enumerationError = error
+                    return false
+                }) else { throw ArchiveIssue.output }
+            let first = children.nextObject() as? URL
+            let second = children.nextObject()
+            if let enumerationError { throw enumerationError }
+            guard let first else { throw ArchiveIssue.noExtractableItems }
+            if r.strategy == .smart && second == nil {
                 item = first
                 name = first.lastPathComponent
                 isDirectory = try first.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true

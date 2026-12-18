@@ -306,6 +306,10 @@ actor ScanCursor {
                 } catch is PreviewExpired { return partialResult() }
                 catch let issue as ArchiveIssue { throw issue }
                 catch { throw ArchiveIssue.volumeAccess }
+            } else if request.preview && request.url.pathExtension.lowercased() == "rar",
+                      try VolumeHeader.rarFlag(request.url) == true {
+                // RAR volumes have their own headers and cannot be concatenated like .7z.001.
+                throw ArchiveIssue.rarVolumePreview
             } else if snapshot.isMultipart {
                 guard let helper else { throw ArchiveIssue.helperUnavailable }
                 if let format = snapshot.zipVolumeFormat {

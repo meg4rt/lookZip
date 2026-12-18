@@ -25,10 +25,14 @@ enum FinderAction: String, CaseIterable {
     }
 
     static func selection(_ board: NSPasteboard) -> [URL] {
-        if let urls = board.readObjects(forClasses: [NSURL.self],
-            options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty { return urls }
+        let urls = board.readObjects(forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
         let names = board.propertyList(forType: .init("NSFilenamesPboardType")) as? [String] ?? []
-        return names.filter { $0.hasPrefix("/") }.map { URL(fileURLWithPath: $0) }
+        let legacy = names.filter { $0.hasPrefix("/") }.map { URL(fileURLWithPath: $0) }
+        // Some providers expose the first file as a URL and the full selection as filenames.
+        if urls.isEmpty { return legacy }
+        if legacy.count > urls.count && urls.allSatisfy({ legacy.contains($0) }) { return legacy }
+        return urls
     }
 
     @objc func lookZip(_ board: NSPasteboard, userData: String?,
