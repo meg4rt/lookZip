@@ -180,6 +180,8 @@ final class Reader {
     func failure() -> ArchiveIssue { Self.issue(handle, zip: !records.isEmpty) }
     static func issue(_ handle: OpaquePointer, zip: Bool) -> ArchiveIssue {
         let s = archive_error_string(handle).map { String(cString: $0).lowercased() } ?? ""
+        // libarchive reports this capability limit as fatal without validating the solid member.
+        if s == "rar solid archive support unavailable" { return .unsupportedSolidRAR }
         if s.contains("passphrase") || s.contains("password") || s.contains("encrypt") {
             return zip ? .password : .encryptedDirectory
         }

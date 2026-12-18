@@ -1,4 +1,5 @@
 import AppKit
+import ArchiveUI
 import Testing
 
 @testable import ArchiveCore
@@ -135,5 +136,31 @@ import Testing
     table.expandItem(root)
     model.close()
     try await Task.sleep(for: .milliseconds(100))
+    #expect(table.numberOfRows == 0)
+}
+
+@MainActor @Test func previewPagesLargeDirectoryAndKeepsLaterEntries() throws {
+    let list = ListingView(.preview)
+    let table = try #require(list.documentView as? NSOutlineView)
+    func entry(_ n: Int) -> ArchiveEntry {
+        let path = "docs/item-\(n).txt"
+        return .init(id: UInt64(n + 1), path: path, rawPath: Data(path.utf8), type: .file,
+                     size: 0, compressedSize: 0, modifiedDate: nil, isEncrypted: false)
+    }
+    list.append((0..<1_000).map(entry))
+    let root = try #require(table.item(atRow: 0))
+    #expect(table.numberOfRows == 202)
+    for page in 1...4 {
+        let more = try #require(table.item(atRow: page * 200 + 1))
+        #expect(!list.outlineView(table, shouldSelectItem: more))
+    }
+    #expect(table.numberOfRows == 1_001)
+    let last = try #require(table.item(atRow: 1_000))
+    let cell = list.outlineView(table, viewFor: table.outlineTableColumn, item: last) as? NSTableCellView
+    #expect(cell?.textField?.stringValue == "item-999.txt")
+    table.collapseItem(root)
+    table.expandItem(root)
+    #expect(table.numberOfRows == 202)
+    list.reset()
     #expect(table.numberOfRows == 0)
 }

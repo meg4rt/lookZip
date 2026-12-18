@@ -1,3 +1,15 @@
+# LookZip 1.0.17 Quick Look 开发候选版（构建 25）
+
+- 修复部分加密固实 RAR4 在 Finder 中被误报为损坏的问题。快速预览无法读取此类目录时，会提示使用 LookZip 主应用打开。
+- 保留独立的目录加密和文件损坏提示。新增固实 RAR、文件头校验错误和预览界面回归测试。
+- 采用 Apple Development 签名，尚未公证。
+
+# LookZip 1.0.16 Quick Look 开发候选版（构建 24）
+
+- 优化 Finder Quick Look 的目录刷新与图标加载，降低预览时的内存峰值。
+- 大目录先显示 200 项，点选「显示更多条目」可继续浏览。
+- 采用 Apple Development 签名，尚未公证。
+
 # LookZip 1.0.15 原生 7-Zip 开发候选版（构建 23）
 
 - 支持 RAR 分卷混用 .rar、.RAR 和 .Rar 扩展名。文件句柄不足时会单独提示。

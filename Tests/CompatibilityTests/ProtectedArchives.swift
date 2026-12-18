@@ -124,6 +124,29 @@ func protectedRAR(sample: String) async throws {
     }
 }
 
+@Test(.enabled(if: fixturePath != nil))
+func solidRARPreviewDistinguishesDamage() async throws {
+    let root = URL(fileURLWithPath: try #require(fixturePath))
+    let solid = root.appendingPathComponent("rar4_solid_encrypted.rar")
+    let engine = LibArchiveEngine()
+    func preview(_ url: URL) async throws {
+        for try await _ in engine.scan(request: .init(url, preview: true)) {}
+    }
+    await #expect(throws: ArchiveIssue.unsupportedSolidRAR) { try await preview(solid) }
+    await #expect(throws: ArchiveIssue.encryptedDirectory) {
+        try await preview(root.appendingPathComponent("rar4_encrypted_filenames.rar"))
+    }
+    let fixture = try Fixture()
+    let damaged = fixture.url("damaged.rar")
+    var bytes = try Data(contentsOf: solid)
+    // The first member follows the 7-byte signature and 13-byte archive header.
+    // Break that member's header CRC before the reader encounters a solid member.
+    try #require(bytes.count > 20)
+    bytes[20] ^= 1
+    try bytes.write(to: damaged)
+    await #expect(throws: ArchiveIssue.damaged) { try await preview(damaged) }
+}
+
 func listingHeader(_ count: UInt32) -> Data {
     var data = Data("LZL2".utf8)
     withUnsafeBytes(of: count.littleEndian) { data.append(contentsOf: $0) }

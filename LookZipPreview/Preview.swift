@@ -69,10 +69,10 @@ final class PreviewViewController: NSViewController, @preconcurrency QLPreviewin
     }
     func preparePreviewOfFile(at url: URL, completionHandler handler: @escaping (Error?) -> Void) {
         stopPreview()
+        list.reset()
         completion = handler
         let token = generation
         _ = view  // Accessing the view also triggers lazy loading on Ventura.
-        list.reset()
         titleLabel.stringValue = url.lastPathComponent
         icon.image = NSWorkspace.shared.icon(for: .archive)
         detail.stringValue = tr("正在读取目录…", "Reading directory…")
@@ -86,15 +86,25 @@ final class PreviewViewController: NSViewController, @preconcurrency QLPreviewin
             self.stopPreview()
         }
         scan = Task { @MainActor [weak self] in
+            var pending = [ArchiveEntry]()
+            var updatedAt: ContinuousClock.Instant?
+            let clock = ContinuousClock()
             do {
                 for try await event in LibArchiveEngine().scan(request: request) {
                     guard let self, self.generation == token, !Task.isCancelled else { return }
                     switch event {
                     case .batch(let batch):
-                        self.list.append(batch)
-                        self.signalReady()
-                        await Task.yield()
+                        pending.append(contentsOf: batch)
+                        let now = clock.now
+                        if updatedAt.map({ $0.duration(to: now) >= .milliseconds(100) }) ?? true {
+                            autoreleasepool { self.list.append(pending) }
+                            pending.removeAll(keepingCapacity: true)
+                            updatedAt = now
+                            self.signalReady()
+                            await Task.yield()
+                        }
                     case .finished(let summary):
+                        if !pending.isEmpty { autoreleasepool { self.list.append(pending) } }
                         self.detail.stringValue = summary.partial ? partial : describe(summary)
                         self.timer?.cancel()
                         self.signalReady()
@@ -103,7 +113,14 @@ final class PreviewViewController: NSViewController, @preconcurrency QLPreviewin
                 }
             } catch {
                 guard let self, self.generation == token, !Task.isCancelled else { return }
-                self.detail.stringValue = error.localizedDescription
+                if !pending.isEmpty { autoreleasepool { self.list.append(pending) } }
+                if (error as? ArchiveIssue) == .unsupportedSolidRAR {
+                    self.detail.stringValue = tr(
+                        "快速预览暂不支持此固实 RAR，请使用 LookZip 打开。",
+                        "Quick Look cannot preview this solid RAR archive. Open it in LookZip.")
+                } else {
+                    self.detail.stringValue = error.localizedDescription
+                }
                 self.timer?.cancel()
                 self.signalReady()
             }

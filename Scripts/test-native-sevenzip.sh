@@ -19,13 +19,14 @@ LOOKZIP_NATIVE_RESOURCES=1 Scripts/test.sh -c release --filter nativeReaderWrite
 if [[ -n ${LOOKZIP_RAR_FIXTURES:-} ]]; then
   [[ -d "$LOOKZIP_RAR_FIXTURES" ]]
   log="$work/reader.log"
-  Scripts/test.sh -c release --filter 'nativeReadListExtractRoundTrip|nativeReaderRejectsWrongPasswordAndMissingVolume|nativeReaderHandlesDeflate64ZipSelection|nativeReaderMixedRARVolumes|nativeReaderPayloadDamage|nativeReaderDescriptorLimit|protectedRAR' 2>&1 | tee "$log"
+  Scripts/test.sh -c release --filter 'nativeReadListExtractRoundTrip|nativeReaderRejectsWrongPasswordAndMissingVolume|nativeReaderHandlesDeflate64ZipSelection|nativeReaderMixedRARVolumes|nativeReaderPayloadDamage|nativeReaderDescriptorLimit|protectedRAR|solidRARPreview' 2>&1 | tee "$log"
   # A filtered Swift test command can succeed even when it ran no cases.
   grep -Eq 'nativeReadListExtractRoundTrip.*12 test cases passed' "$log"
   grep -Eq 'nativeReaderPayloadDamage.*4 test cases passed' "$log"
   grep -Eq 'protectedRAR.*6 test cases passed' "$log"
   for test in nativeReaderRejectsWrongPasswordAndMissingVolume nativeReaderHandlesDeflate64ZipSelection \
-      nativeReaderMixedRARVolumes nativeReaderDescriptorLimit; do
+      nativeReaderMixedRARVolumes nativeReaderDescriptorLimit solidRARPreviewDistinguishesDamage \
+      solidRARPreviewShowsOpenInLookZip; do
     grep -Eq "Test $test\(.*passed" "$log"
   done
 fi

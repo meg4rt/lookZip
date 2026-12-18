@@ -1,6 +1,27 @@
+import AppKit
 import ArchiveCore
 import Foundation
 import Testing
+@testable import LookZipPreview
+
+private let rarFixtures = ProcessInfo.processInfo.environment["LOOKZIP_RAR_FIXTURES"]
+
+@MainActor @Test(.enabled(if: rarFixtures != nil))
+func solidRARPreviewShowsOpenInLookZip() async throws {
+    let root = URL(fileURLWithPath: try #require(rarFixtures))
+    let controller = PreviewViewController()
+    defer { controller.viewDidDisappear() }
+    var ready = false
+    controller.preparePreviewOfFile(at: root.appendingPathComponent("rar4_solid_encrypted.rar")) { error in
+        #expect(error == nil)
+        ready = true
+    }
+    for _ in 0..<400 where !ready { try await Task.sleep(for: .milliseconds(10)) }
+    try #require(ready)
+    let labels = controller.view.subviews.compactMap { ($0 as? NSTextField)?.stringValue }
+    #expect(labels.contains { $0.contains("LookZip") && $0.contains("RAR") })
+    #expect(!labels.contains(ArchiveIssue.damaged.localizedDescription))
+}
 
 @Test func previewAndIndex() async throws {
     let f = try Fixture()

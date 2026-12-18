@@ -7,7 +7,7 @@ public func tr(_ zh: String, _ en: String) -> String {
 public enum ArchiveIssue: Error, LocalizedError, Equatable {
     case protectedWriteLimit, manifestLimit, nothingToEncrypt, damaged, password, unsupported, unsafe, capacity, excessive, changed, encoding, index, empty, output,
         invalidSelection, helperUnavailable, helperTimeout, helperFailure, helperLimit, invalidPassphrase, encryptedDirectory, ambiguousMember, missingVolume, openFirstVolume
-    case passwordOrDamaged, fileLimit
+    case passwordOrDamaged, fileLimit, unsupportedSolidRAR
     public var errorDescription: String? {
         switch self {
         case .damaged: tr("压缩包损坏、不完整或校验失败。", "The archive is incomplete or failed verification.")
@@ -20,6 +20,7 @@ public enum ArchiveIssue: Error, LocalizedError, Equatable {
         case .ambiguousMember: tr("此压缩包的条目无法按名称唯一识别。", "Archive members cannot be identified uniquely by name.")
         case .openFirstVolume: tr("请从第一个分卷打开压缩包。", "Open the first archive volume.")
         case .missingVolume: tr("分卷不完整或不可用，请检查所有分卷。", "Missing or unavailable archive volumes.")
+        case .unsupportedSolidRAR: tr("当前引擎无法读取固实 RAR。", "The current engine cannot read solid RAR archives.")
         case .unsupported:
             tr(
                 "当前引擎无法读取此压缩格式或加密方式。",

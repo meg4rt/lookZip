@@ -20,9 +20,11 @@ public func describe(_ summary: ArchiveSummary) -> String {
     private final class Node {
         let entry: ArchiveEntry
         var children = [Node]()
-        enum Action { case loading, more, retry }
+        enum Action { case loading, more, retry, morePreview }
         let action: Action?
         var load: Task<Void, Never>?
+        var previewLimit = ListingView.previewPageSize
+        lazy var nextPreviewPage = Node(action: .morePreview)
         init(_ entry: ArchiveEntry) {
             self.entry = entry
             action = nil
@@ -42,6 +44,10 @@ public func describe(_ summary: ArchiveSummary) -> String {
     private var showJunk = false
     private var rootLoad: Task<Void, Never>?
     private var roots = [Node](), directories = [String: Node]()
+    nonisolated private static let previewPageSize = 200
+    private var previewRootLimit = previewPageSize
+    private lazy var nextPreviewRootPage = Node(action: .morePreview)
+    private var previewIcons = [UTType: NSImage]()
     private let table = NSOutlineView()
     private let mode: Mode
     public enum Mode { case sidebar, preview, files }
@@ -101,6 +107,8 @@ public func describe(_ summary: ArchiveSummary) -> String {
         sidebarIndex = nil
         roots = []
         directories = [:]
+        previewRootLimit = Self.previewPageSize
+        if mode == .preview { previewIcons.removeAll() }
         table.reloadData()
     }
     public func setSidebar(index: ArchiveIndex, page: DirectoryPage, showJunk: Bool) {
@@ -168,13 +176,31 @@ public func describe(_ summary: ArchiveSummary) -> String {
     }
 
     public func outlineViewItemDidCollapse(_ notification: Notification) {
-        guard sidebarIndex != nil, let node = notification.userInfo?["NSObject"] as? Node else { return }
+        guard let node = notification.userInfo?["NSObject"] as? Node else { return }
+        if mode == .preview, node.previewLimit > Self.previewPageSize {
+            node.previewLimit = Self.previewPageSize
+            table.reloadItem(node, reloadChildren: true)
+        }
+        guard sidebarIndex != nil else { return }
         node.discardChildren()
         node.children = [Node(action: .loading)]
     }
 
     public func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
         guard let node = item as? Node, let action = node.action else { return true }
+        if action == .morePreview {
+            let parent = outlineView.parent(forItem: node) as? Node
+            let row = outlineView.row(forItem: node)
+            if let parent {
+                parent.previewLimit += Self.previewPageSize
+                table.reloadItem(parent, reloadChildren: true)
+            } else {
+                previewRootLimit += Self.previewPageSize
+                table.reloadData()
+            }
+            if row >= 0 && row < table.numberOfRows { table.scrollRowToVisible(row) }
+            return false
+        }
         if action != .loading {
             let parent = outlineView.parent(forItem: node) as? Node
             let siblings = parent?.children ?? roots
@@ -216,13 +242,20 @@ public func describe(_ summary: ArchiveSummary) -> String {
         if empty, roots.count == 1, let root = roots.first, root.entry.folder { table.expandItem(root) }
     }
     public func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
-        (item as? Node)?.children.count ?? roots.count
+        let parent = item as? Node
+        let count = parent?.children.count ?? roots.count
+        let limit = parent?.previewLimit ?? previewRootLimit
+        return mode == .preview && count > limit ? limit + 1 : count
     }
     public func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
         (item as? Node)?.children.isEmpty == false
     }
     public func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
-        ((item as? Node)?.children ?? roots)[index]
+        let parent = item as? Node
+        if mode == .preview, index == (parent?.previewLimit ?? previewRootLimit) {
+            return parent?.nextPreviewPage ?? nextPreviewRootPage
+        }
+        return (parent?.children ?? roots)[index]
     }
     public func outlineViewSelectionDidChange(_ notification: Notification) {
         if !updating {
@@ -245,11 +278,13 @@ public func describe(_ summary: ArchiveSummary) -> String {
     {
         guard let node = item as? Node, let id = tableColumn?.identifier else { return nil }
         if let action = node.action {
+            guard id == outlineView.outlineTableColumn?.identifier else { return nil }
             let message: String
             switch action {
             case .loading: message = tr("正在读取…", "Loading…")
             case .more: message = tr("显示更多文件夹…", "Show More Folders…")
             case .retry: message = tr("读取失败，点击重试", "Failed to load. Click to retry.")
+            case .morePreview: message = tr("显示更多条目…", "Show More Items…")
             }
             let label = NSTextField(labelWithString: message)
             label.textColor = action == .loading ? .secondaryLabelColor : .linkColor
@@ -302,7 +337,14 @@ public func describe(_ summary: ArchiveSummary) -> String {
             cell.textField?.stringValue = (e.isEncrypted ? "🔒 " : "") + e.name
             let type: UTType =
                 e.folder ? .folder : UTType(filenameExtension: (e.name as NSString).pathExtension) ?? .data
-            cell.imageView?.image = NSWorkspace.shared.icon(for: type)
+            if mode == .preview {
+                // Bound the number of distinct icon assets loaded by one preview.
+                let key = previewIcons.count >= 32 && previewIcons[type] == nil && !e.folder ? .data : type
+                if previewIcons[key] == nil { previewIcons[key] = NSWorkspace.shared.icon(for: key) }
+                cell.imageView?.image = previewIcons[key]
+            } else {
+                cell.imageView?.image = NSWorkspace.shared.icon(for: type)
+            }
         }
         return cell
     }
