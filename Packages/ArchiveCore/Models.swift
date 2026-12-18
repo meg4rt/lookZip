@@ -218,6 +218,7 @@ public struct CompressionRequest: Sendable {
     public let zipEncryption: ZIPEncryption
     public let encryptFilenames: Bool
     public let volumeSize: Int64?
+    public let smartVolumes: Bool
 
     // Keep disk-relative offsets within the 32-bit fields of ordinary ZIP entries.
     public static func validateVolumeSize(_ bytes: Int64, format: CreationFormat) throws {
@@ -236,7 +237,8 @@ public struct CompressionRequest: Sendable {
     public let files: [URL], destination: URL, level: Int, filter: Bool, verify: Bool
     public init(_ files: [URL], to: URL, level: Int = 6, filter: Bool = true, verify: Bool = true,
                 format: CreationFormat = .zip, password: String? = nil,
-                zipEncryption: ZIPEncryption = .aes256, encryptFilenames: Bool = true, volumeSize: Int64? = nil) {
+                zipEncryption: ZIPEncryption = .aes256, encryptFilenames: Bool = true, volumeSize: Int64? = nil, smartVolumes: Bool = false) {
+        self.smartVolumes = smartVolumes
         self.volumeSize = volumeSize
         self.zipEncryption = zipEncryption
         self.encryptFilenames = format == .sevenZip && password != nil && encryptFilenames

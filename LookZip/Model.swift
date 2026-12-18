@@ -341,6 +341,7 @@ import UniformTypeIdentifiers
     private let batch: Bool
     let format = NSPopUpButton()
     let level = NSPopUpButton()
+    let smart = NSButton(checkboxWithTitle: tr("智能分卷（独立 ZIP，两次压缩）", "Independent ZIPs (two passes)"), target: nil, action: nil)
     let volume = NSPopUpButton()
     let customVolume = NSTextField()
     let volumeUnit = NSPopUpButton()
@@ -454,7 +455,10 @@ import UniformTypeIdentifiers
         }
         if volume.isEnabled {
             rows.append(volumeRow)
-            if volume.indexOfSelectedItem > 0 { rows.append(volumeHint) }
+            if volume.indexOfSelectedItem > 0 {
+                if !seven { rows.append(smart) }
+                rows.append(volumeHint)
+            }
         }
         rows += [filter, verify, encrypt]
         if encrypted {
@@ -565,6 +569,7 @@ import UniformTypeIdentifiers
                            filter: filter.state == .on, verify: verify.state == .on, format: selected,
                            password: encrypt.state == .on ? password.stringValue : nil,
                            zipEncryption: zipMethod.indexOfSelectedItem == 1 ? .zipCrypto : .aes256,
-                           encryptFilenames: encryptNames.state == .on, volumeSize: selectedVolumeSize)
+                           encryptFilenames: encryptNames.state == .on, volumeSize: selectedVolumeSize,
+                           smartVolumes: selected == .zip && selectedVolumeSize != nil && smart.state == .on)
     }
 }

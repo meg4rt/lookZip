@@ -433,11 +433,15 @@ extension LibArchiveEngine {
                 guard try volumeDigest(url, progress: { _ in }) == digest else { throw ArchiveIssue.damaged }
             }
         }
+        var smartItems = [WriteItem]()
         var manifest = SevenZipManifest(encrypted: r.password != nil)
         if r.format == .sevenZip {
             progress(.init(name: tr("正在检查文件…", "Checking files…"), bytes: 0, total: nil, rate: 0))
         }
-        try walk { url, path, folder, n, _ in
+        try walk { url, path, folder, n, date in
+            if r.smartVolumes {
+                smartItems.append(WriteItem(source: url, path: path, directory: folder, size: n, date: date))
+            }
             let stamp = try ArchiveSnapshot.read(url, follow: false)
             guard folder || stamp.size == n else { throw ArchiveIssue.changed }
             try inputs.record(url, as: path, stamp: stamp)
@@ -450,6 +454,19 @@ extension LibArchiveEngine {
         }
         guard count > 0 else { throw ArchiveIssue.empty }
         if r.password != nil && !r.encryptFilenames && total == 0 { throw ArchiveIssue.nothingToEncrypt }
+        if r.smartVolumes {
+            guard let limit = r.volumeSize, r.format == .zip else { throw ArchiveIssue.invalidVolumeSize }
+            guard total <= Int64.max / 2 else { throw ArchiveIssue.capacity }
+            var meter = Meter(total: total * 2, notify: progress)
+            let output = try SmartZIP(request: r, manifest: inputs, limit: limit, folder: parts).create(smartItems) { n, label in
+                try meter.update(n, label, force: n == 0)
+            }
+            try inputs.validateAll()
+            let single = output.lastPathComponent == r.destination.lastPathComponent
+            let name = single ? output.lastPathComponent : r.destination.deletingPathExtension().lastPathComponent
+            let url = try work.commit(single ? output : parts, name: name, directory: !single)
+            return .init(url: single ? url : url.appendingPathComponent(output.lastPathComponent), skipped: skipped, renamed: renamed)
+        }
         if r.format == .sevenZip, let sevenZipWriter {
             guard try freeSpace(dir) > 0 else { throw ArchiveIssue.capacity }
             var phase: SevenZipPhase?
