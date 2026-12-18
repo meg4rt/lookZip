@@ -32,6 +32,7 @@ public struct ArchiveSnapshot: Equatable, Sendable, Codable {
         return Self(info)
     }
 
+    private(set) var zipVolumeFormat: ProtectedFormat?
     var isMultipart: Bool { volumes != nil }
     public var volumeNames: [String] { volumes.map { Array($0.keys).sorted() } ?? [] }
 
@@ -49,8 +50,15 @@ public struct ArchiveSnapshot: Equatable, Sendable, Codable {
         var result = try read(url)
         let name = url.lastPathComponent
         let lower = name.lowercased()
-        guard lower.contains(".7z.") || lower.hasSuffix(".rar") else { return result }
-        let pattern = #"(?i)^(.+\.7z\.)([0-9]{3,6})$|^(.+\.part)([0-9]{1,6})\.rar$"#
+        let zipPart = isZIPPart(url)
+        if lower.hasSuffix(".zip") || (zipPart && url.pathExtension.lowercased().hasPrefix("z")) {
+            if zipPart && url.pathExtension.lowercased() != "z01" { throw ArchiveIssue.openFirstVolume }
+            result.volumes = try diskZIP(url)
+            if result.isMultipart { result.zipVolumeFormat = .zip }
+            return result
+        }
+        guard zipPart || lower.contains(".7z.") || lower.hasSuffix(".rar") else { return result }
+        let pattern = #"(?i)^(.+\.(?:7z|zip)\.)([0-9]{3,6})$|^(.+\.part)([0-9]{1,6})\.rar$"#
         let regex = try NSRegularExpression(pattern: pattern)
         func parts(_ value: String) -> (String, String)? {
             let string = value as NSString
@@ -76,6 +84,10 @@ public struct ArchiveSnapshot: Equatable, Sendable, Codable {
                   indices.insert(n).inserted else { throw ArchiveIssue.missingVolume }
             let item = try read(parent.appendingPathComponent(filename), follow: false)
             guard item.mode & 0o170000 == 0o100000 else { throw ArchiveIssue.unsafe }
+            if zipPart {
+                guard item.size > 0 else { throw ArchiveIssue.missingVolume }
+                guard indices.count <= 256 else { throw ArchiveIssue.volumeLimit }
+            }
             members[filename] = item
         }
         // RAR5 can conceal its main header. Let the reader inspect a lone
@@ -84,7 +96,16 @@ public struct ArchiveSnapshot: Equatable, Sendable, Codable {
         guard first else { throw ArchiveIssue.openFirstVolume }
         guard indices.count >= 2, indices.max() == indices.count else { throw ArchiveIssue.missingVolume }
         result.volumes = members
-        if !rar { try VolumeHeader.checkSplitLength(url, available: result.packedBytes) }
+        if zipPart {
+            var tail = Data()
+            for n in (1...indices.count).reversed() where tail.count < ZIPFooter.window {
+                let part = prefix + String(format: "%0*d", Int32(number.count), Int32(n))
+                let data = try ZIPFooter.tail(parent.appendingPathComponent(part), bytes: ZIPFooter.window - tail.count)
+                tail.insert(contentsOf: data, at: 0)
+            }
+            guard try ZIPFooter.disks(in: tail) == 1 else { throw ArchiveIssue.missingVolume }
+            result.zipVolumeFormat = .splitZIP
+        } else if !rar { try VolumeHeader.checkSplitLength(url, available: result.packedBytes) }
         return result
     }
 
@@ -239,7 +260,7 @@ public struct SevenZipManifest: Sendable {
 
 extension ArchiveSnapshot {
     fileprivate var isDirectory: Bool { mode & 0o170000 == 0o040000 }
-    fileprivate var isRegular: Bool { mode & 0o170000 == 0o100000 }
+    var isRegular: Bool { mode & 0o170000 == 0o100000 }
 
     fileprivate func appendIdentity(to data: inout Data, size: Int64) {
         func put<T: FixedWidthInteger>(_ value: T) {

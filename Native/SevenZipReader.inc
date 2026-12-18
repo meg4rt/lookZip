@@ -20,9 +20,15 @@ bool leaf(const std::string &name) {
         name.find_first_of("/\\") == std::string::npos;
 }
 
-// Only the extension varies between Swift-validated RAR volumes. Preserve
+// Match only the suffix of Swift-validated ZIP and RAR volume names. Preserve
 // the exact stem and number, and always open the original directory entry.
 std::string volumeKey(std::string name, UInt32 format) {
+    if (format == 1) {
+        const auto dot = name.rfind('.');
+        if (dot != std::string::npos)
+            for (size_t i = dot + 1; i < name.size(); ++i)
+                if (name[i] >= 'A' && name[i] <= 'Z') name[i] += 'a' - 'A';
+    }
     if ((format == 3 || format == 0xcc) && name.size() > 4) {
         const auto i = name.size() - 4;
         if (name[i] == '.' && (name[i+1] == 'r' || name[i+1] == 'R') &&
@@ -43,8 +49,8 @@ struct ReadRequest {
     ~ReadRequest() { password.Wipe_and_Empty(); }
     ReadRequest(bool extract) {
         if (number<UInt32>() != 0x31525a4c) throw BadRequest; // LZR1
-        format = number<UInt32>(); // 1 ZIP, 3 RAR, 7 7z, CC RAR5, EA split 7z
-        if (format != 1 && format != 3 && format != 7 && format != 0xcc && format != 0xea)
+        format = number<UInt32>(); // 1 ZIP, 3 RAR, 7 7z, CC RAR5, EA split 7z, EB byte-split ZIP
+        if (format != 1 && format != 3 && format != 7 && format != 0xcc && format != 0xea && format != 0xeb)
             throw BadRequest;
         path = text(65535);
         if (path.empty() || path[0] != '/') throw BadRequest;
@@ -267,6 +273,9 @@ Z7_COM7F_IMF(ReadExtract::CryptoGetTextPassword(BSTR *value)) {
 
 int readArchive(bool extract) {
     ReadRequest r(extract);
+    // Format7zF initializes its conversion policy from the C startup locale.
+    // Our single-request helper receives UTF-8, including libarchive ZIP passwords.
+    if (r.format == 1 || r.format == 0xeb) g_ForceToUTF8 = true;
     const std::string full = r.path;
     auto slash = full.rfind('/');
     if (slash == std::string::npos || full[0] != '/') throw BadRequest;
@@ -281,7 +290,7 @@ int readArchive(bool extract) {
     auto *opener = new ReadOpen(r, dir.fd, base);
     CMyComPtr<IArchiveOpenCallback> callback = opener;
     CMyComPtr<IInArchive> split;
-    if (r.format == 0xea) {
+    if (r.format == 0xea || r.format == 0xeb) {
         split = handler(0xea);
         openChecked(*split, source, opener);
         const auto found = archiveProperty(*split, kpidNumVolumes);
@@ -292,14 +301,16 @@ int readArchive(bool extract) {
         if (split.QueryInterface(IID_IInArchiveGetStream, &joined) != S_OK ||
             joined->GetStream(0, &seq) != S_OK ||
             seq.QueryInterface(IID_IInStream, &source) != S_OK) throw VerificationError;
-        r.format = 7;
+        r.format = r.format == 0xea ? 7 : 1;
     }
+    const bool diskZip = r.format == 1 && !split && !r.volumes.empty();
     auto archive = handler(r.format);
 
     openChecked(*archive, source, opener);
-    if (r.format == 3 || r.format == 0xcc) {
+    if (diskZip || r.format == 3 || r.format == 0xcc) {
         const auto volumeCount = archiveProperty(*archive, kpidNumVolumes);
-        if (volumeCount.vt == VT_UI4 && volumeCount.ulVal > 1 && volumeCount.ulVal != r.volumes.size())
+        if (diskZip && volumeCount.vt != VT_UI4) throw VerificationError;
+        if (volumeCount.vt == VT_UI4 && (diskZip || volumeCount.ulVal > 1) && volumeCount.ulVal != r.volumes.size())
             throw MissingVolume;
     }
     UInt32 count = 0;

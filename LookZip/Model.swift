@@ -90,7 +90,7 @@ import UniformTypeIdentifiers
                   !running, savePanel == nil else { return }
             if urls.count == 1, let url = urls.first,
                engine.capabilities.read.contains(url.pathExtension.lowercased())
-                    || url.lastPathComponent.lowercased().contains(".7z."),
+                    || url.lastPathComponent.lowercased().contains(".7z.") || ArchiveSnapshot.isZIPPart(url),
                !url.hasDirectoryPath, (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true {
                 open(url)
             } else {
@@ -336,8 +336,19 @@ import UniformTypeIdentifiers
 }
 
 @MainActor final class CreationOptions: NSObject, NSOpenSavePanelDelegate {
+    let separate = NSButton(checkboxWithTitle: tr("分别压缩（自动使用各自名称）", "Separate archives using original names"), target: nil, action: nil)
+    let original = NSButton(checkboxWithTitle: tr("保存到各自原目录", "Save in original folders"), target: nil, action: nil)
+    private let batch: Bool
     let format = NSPopUpButton()
     let level = NSPopUpButton()
+    let volume = NSPopUpButton()
+    let customVolume = NSTextField()
+    let volumeUnit = NSPopUpButton()
+    private let volumeRow = NSStackView()
+    private let volumeHint = NSTextField(wrappingLabelWithString: tr(
+        "多卷将存入同名文件夹。未超过上限时只保存单个压缩包。",
+        "Volumes go in a new folder. Archives within the limit stay in one file."))
+    private let presets: [Int64] = [100, 500, 1000, 2000, 4000]
     let filter = NSButton(checkboxWithTitle: tr("忽略系统冗余文件", "Exclude macOS metadata"), target: nil, action: nil)
     let verify = NSButton(checkboxWithTitle: tr("完整读取校验", "Verify all contents"), target: nil, action: nil)
     let encrypt = NSButton(checkboxWithTitle: tr("使用密码加密", "Encrypt with password"), target: nil, action: nil)
@@ -365,12 +376,29 @@ import UniformTypeIdentifiers
     private weak var panel: NSSavePanel?
     private var selected: CreationFormat = .zip
 
-    init(panel: NSSavePanel, enableSevenZip: Bool) {
+    init(panel: NSSavePanel, enableSevenZip: Bool, batch: Bool = false) {
+        self.batch = batch
         super.init()
         self.panel = panel
+        separate.target = self
+        separate.action = #selector(update)
+        original.state = .on
         format.addItems(withTitles: enableSevenZip ? ["ZIP", "7z"] : ["ZIP"])
         format.target = self
         format.action = #selector(update)
+        volume.addItems(withTitles: [tr("不分卷", "Off"), "100 MB", "500 MB", "1 GB", "2 GB", "4 GB", tr("自定义", "Custom")])
+        volume.target = self
+        volume.action = #selector(update)
+        volume.isEnabled = enableSevenZip
+        volumeUnit.addItems(withTitles: ["KB", "MB", "GB"])
+        volumeUnit.selectItem(at: 1)
+        customVolume.stringValue = "100"
+        customVolume.setAccessibilityLabel(tr("每卷大小", "Volume size"))
+        customVolume.widthAnchor.constraint(equalToConstant: 84).isActive = true
+        volumeRow.addArrangedSubview(NSTextField(labelWithString: tr("分卷大小", "Volume size")))
+        volumeRow.addArrangedSubview(volume)
+        volumeHint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        volumeHint.textColor = .secondaryLabelColor
         zipMethod.addItems(withTitles: ["AES-256", tr("ZipCrypto（兼容模式）", "ZipCrypto (legacy)")])
         methodRow.addArrangedSubview(NSTextField(labelWithString: tr("加密方式", "Encryption")))
         methodRow.addArrangedSubview(zipMethod)
@@ -406,10 +434,29 @@ import UniformTypeIdentifiers
     private func layoutOptions(seven: Bool, encrypted: Bool) {
         let inset: CGFloat = 20
         let indent: CGFloat = 22
-        let width = max(320, ceil(header.fittingSize.width), ceil(methodRow.fittingSize.width) + indent)
+        let custom = volume.indexOfSelectedItem == presets.count + 1
+        for field in [customVolume, volumeUnit] as [NSControl] {
+            if custom && field.superview == nil { volumeRow.addArrangedSubview(field) }
+            if !custom && field.superview != nil {
+                volumeRow.removeArrangedSubview(field)
+                field.removeFromSuperview()
+            }
+        }
+        let width = max(320, ceil(header.fittingSize.width), ceil(methodRow.fittingSize.width) + indent,
+                        ceil(volumeRow.fittingSize.width))
+        volumeHint.preferredMaxLayoutWidth = width
         hint.preferredMaxLayoutWidth = width
         notice.preferredMaxLayoutWidth = width
-        var rows: [NSView] = [header, filter, verify, encrypt]
+        var rows: [NSView] = [header]
+        if batch {
+            rows.append(separate)
+            if separate.state == .on { rows.append(original) }
+        }
+        if volume.isEnabled {
+            rows.append(volumeRow)
+            if volume.indexOfSelectedItem > 0 { rows.append(volumeHint) }
+        }
+        rows += [filter, verify, encrypt]
         if encrypted {
             rows.append(seven ? encryptNames : methodRow)
             rows += [password, confirmation]
@@ -440,7 +487,7 @@ import UniformTypeIdentifiers
             if view.superview == nil { accessory.addSubview(view) }
             y -= h
             let nested = view === encryptNames || view === methodRow
-            let w = view is NSSecureTextField || view === hint || view === notice ? width : ceil(view.fittingSize.width)
+            let w = view is NSSecureTextField || view === hint || view === notice || view === volumeHint ? width : ceil(view.fittingSize.width)
             view.frame = NSRect(x: inset + (nested ? indent : 0), y: y, width: w, height: h)
             y -= spacing
         }
@@ -489,7 +536,19 @@ import UniformTypeIdentifiers
         layoutOptions(seven: seven, encrypted: enabled)
     }
 
+    private var selectedVolumeSize: Int64? {
+        let n = volume.indexOfSelectedItem
+        guard volume.isEnabled, n > 0 else { return nil }
+        if n <= presets.count { return presets[n - 1] * 1_000_000 }
+        let text = customVolume.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let amount = Int64(text), amount > 0 else { return 0 }
+        let unit: Int64 = [1_000, 1_000_000, 1_000_000_000][volumeUnit.indexOfSelectedItem]
+        let (size, overflow) = amount.multipliedReportingOverflow(by: unit)
+        return overflow ? 0 : size
+    }
+
     func panel(_ sender: Any, validate url: URL) throws {
+        if let size = selectedVolumeSize { try CompressionRequest.validateVolumeSize(size, format: selected) }
         guard url.pathExtension.lowercased() == selected.rawValue else { throw ArchiveIssue.output }
         if encrypt.state == .on {
             let value = password.stringValue
@@ -506,6 +565,6 @@ import UniformTypeIdentifiers
                            filter: filter.state == .on, verify: verify.state == .on, format: selected,
                            password: encrypt.state == .on ? password.stringValue : nil,
                            zipEncryption: zipMethod.indexOfSelectedItem == 1 ? .zipCrypto : .aes256,
-                           encryptFilenames: encryptNames.state == .on)
+                           encryptFilenames: encryptNames.state == .on, volumeSize: selectedVolumeSize)
     }
 }

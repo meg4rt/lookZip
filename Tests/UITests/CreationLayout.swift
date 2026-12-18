@@ -114,3 +114,46 @@ import Testing
     #expect(options.password.stringValue.isEmpty && options.confirmation.stringValue.isEmpty)
     options.detach()
 }
+
+@MainActor @Test func creationAccessoryLayoutVolumes() throws {
+    let panel = NSSavePanel()
+    panel.nameFieldStringValue = "test.zip"
+    let options = CreationOptions(panel: panel, enableSevenZip: true)
+    defer { options.detach() }
+    let target = URL(fileURLWithPath: "/tmp/test.zip")
+    let accessory = try #require(panel.accessoryView)
+    #expect(options.request([], target: target).volumeSize == nil)
+    options.volume.selectItem(at: 3)
+    options.update()
+    #expect(options.request([], target: target).volumeSize == 1_000_000_000)
+    options.volume.selectItem(at: 6)
+    options.update()
+    options.volumeUnit.selectItem(at: 0)
+    for bad in ["", "0", "-1", "65", "1.5", "9223372036854775807"] {
+        options.customVolume.stringValue = bad
+        #expect(throws: ArchiveIssue.invalidVolumeSize) { try options.panel(panel, validate: target) }
+    }
+    options.volumeUnit.selectItem(at: 2)
+    options.customVolume.stringValue = "5"
+    #expect(throws: ArchiveIssue.invalidVolumeSize) { try options.panel(panel, validate: target) }
+    options.customVolume.stringValue = "4"
+    try options.panel(panel, validate: target)
+    options.volumeUnit.selectItem(at: 0)
+    options.customVolume.stringValue = "128"
+    try options.panel(panel, validate: target)
+    #expect(options.request([], target: target).volumeSize == 128000)
+    options.format.selectItem(at: 1)
+    options.encrypt.state = .on
+    options.update()
+    accessory.layoutSubtreeIfNeeded()
+    for c in [options.volume, options.customVolume, options.volumeUnit, options.password] as [NSControl] {
+        let rect = c.convert(c.bounds, to: accessory)
+        #expect(rect.minX >= 16 && rect.maxX <= accessory.bounds.width - 16)
+        #expect(rect.width >= 30 && rect.height > 10)
+    }
+    #expect(options.request([], target: target).volumeSize == 128000)
+    options.volume.selectItem(at: 0)
+    options.update()
+    #expect(!options.customVolume.isDescendant(of: accessory))
+    #expect(options.request([], target: target).volumeSize == nil)
+}

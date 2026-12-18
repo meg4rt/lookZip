@@ -95,6 +95,11 @@ final class Reader {
                 archive_read_support_format_raw(r)
             } else if zip {
                 archive_read_support_format_zip_seekable(r)
+                // Preserve central directory ordinals. The extraction policy handles metadata.
+                guard archive_read_set_format_option(r, "zip", "mac-ext", nil) == 0 else {
+                    archive_read_free(r)
+                    throw ArchiveIssue.unsupported
+                }
             } else {
                 archive_read_support_format_tar(r)
                 archive_read_support_format_7zip(r)
@@ -265,10 +270,16 @@ actor ScanCursor {
             summary.snapshot = snapshot
             summary.packed = try snapshot.isMultipart ? snapshot.packedBytes : archiveSize(request.url)
             if request.preview && request.seconds <= 0 { return partialResult() }
-            if snapshot.isMultipart, let helper {
-                guard let kind = try ProtectedFormat.detect(request.url) else { throw ArchiveIssue.unsupported }
-                let format: ProtectedFormat = kind == .sevenZip ? .splitSevenZip : kind
-                try activateHelper(format, decoder: helper)
+            if snapshot.isMultipart {
+                guard let helper else { throw ArchiveIssue.helperUnavailable }
+                if let format = snapshot.zipVolumeFormat {
+                    try activateHelper(format, decoder: helper)
+                } else {
+                    guard let kind = try ProtectedFormat.detect(request.url) else { throw ArchiveIssue.unsupported }
+                    try activateHelper(kind == .sevenZip ? .splitSevenZip : kind, decoder: helper)
+                }
+            } else if ArchiveSnapshot.isZIPPart(request.url) {
+                throw ArchiveIssue.splitZIP
             } else if try isZIP(request.url) {
                 zip = try ZIPDirectory(request.url, request.encoding)
                 summary.format = "ZIP"

@@ -54,6 +54,7 @@ public struct SevenZipProcessRunner: Deflate64Decoder, ProtectedArchiveDecoder, 
         case .sevenZip: 7
         case .rar5: 0xcc
         case .splitSevenZip: 0xea
+        case .splitZIP: 0xeb
         }
         var request = Data()
         defer { request.resetBytes(in: 0..<request.count) }

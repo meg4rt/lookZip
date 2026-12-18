@@ -3,15 +3,15 @@ import Foundation
 
 // Central directory cursor. Never materialize the entire ZIP directory for Quick Look.
 extension Data {
-    fileprivate func integer(_ i: Int, _ n: Int) throws -> UInt64 {
+    func integer(_ i: Int, _ n: Int) throws -> UInt64 {
         guard i >= 0, i + n <= count else { throw ArchiveIssue.damaged }
         var v: UInt64 = 0
         for k in 0..<n { v |= UInt64(self[startIndex + i + k]) << (8 * k) }
         return v
     }
-    fileprivate func word(_ i: Int) throws -> Int { Int(try integer(i, 2)) }
-    fileprivate func long(_ i: Int) throws -> Int { Int(try integer(i, 4)) }
-    fileprivate func wide(_ i: Int) throws -> Int {
+    func word(_ i: Int) throws -> Int { Int(try integer(i, 2)) }
+    func long(_ i: Int) throws -> Int { Int(try integer(i, 4)) }
+    func wide(_ i: Int) throws -> Int {
         let v = try integer(i, 8)
         guard v <= Int.max else { throw ArchiveIssue.damaged }
         return Int(v)
@@ -32,21 +32,11 @@ final class ZIPDirectory {
         self.encoding = encoding
         file = try FileHandle(forReadingFrom: url)
         let length = Int(try file.seekToEnd())
-        // Some downloaders append zero padding after the EOCD and its declared comment.
-        // Keep the scan bounded even for a full-length comment and a padded ZIP64 locator.
-        let recordSize = 22, paddingLimit = 4096, locatorSize = 20
-        let start = max(0, length - recordSize - Int(UInt16.max) - paddingLimit - locatorSize)
-        guard length >= recordSize else { throw ArchiveIssue.damaged }
+        let locatorSize = 20
+        let start = max(0, length - ZIPFooter.window)
         let tail = try read(start, length - start)
-        guard
-            let i = try stride(from: tail.count - recordSize, through: 0, by: -1).first(where: { k in
-                guard tail[k] == 80, try tail.long(k) == 0x0605_4b50 else { return false }
-                let end = try k + recordSize + tail.word(k + 20)
-                guard end <= tail.count, tail.count - end <= paddingLimit else { return false }
-                return tail[end...].allSatisfy { $0 == 0 }
-            })
-        else { throw ArchiveIssue.damaged }
-        guard try tail.long(i + 4) == 0 else { throw ArchiveIssue.unsupported }
+        guard let i = try ZIPFooter.offset(in: tail) else { throw ArchiveIssue.damaged }
+        guard try tail.long(i + 4) == 0 else { throw ArchiveIssue.splitZIP }
         count = try tail.word(i + 10)
         position = try tail.long(i + 16)
         var size = try tail.long(i + 12)

@@ -2,9 +2,11 @@
 
 **English** · [简体中文](README_ZH.md) · [Release notes](Release/ReleaseNotes.md)
 
-LookZip is a native macOS archive manager. Select an archive in Finder and press **Space** to inspect its directory tree with Quick Look. Open it in LookZip to search for a file, extract one folder, or unpack the entire archive. You can also create and verify ZIP files.
+LookZip is a native macOS archive manager. Select an archive in Finder and press **Space** to inspect its directory tree with Quick Look. Open it in LookZip to search for a file, extract one folder, or unpack the entire archive. You can also create and verify ZIP and 7z archives.
 
-**1.0.17 native-engine development candidate** · macOS 13+ · Apple Silicon and Intel · English and Simplified Chinese
+**1.0.18 native-engine development candidate** · macOS 13+ · Apple Silicon and Intel · English and Simplified Chinese
+
+- **1.0.18** Added Finder services, smart extraction, batch creation and split archives.
 
 > The native archive helper has passed development-sample tests for ZIP, 7z, RAR4/RAR5 and split archives. The Universal 2 build passed local and Rosetta checks. Physical Intel testing of this version, Finder integration, distribution license review and notarization remain pending.
 
@@ -14,7 +16,7 @@ LookZip is a native macOS archive manager. Select an archive in Finder and press
 - **Find just what you need.** Search paths across the archive, sort by name, type, date, or size, and extract selected files or folders. Large catalogs use a temporary SQLite index. Each page holds up to 500 items. Changing pages clears the selection.
 - **Recover legacy filenames.** Try automatic detection or choose UTF-8, GB18030, Big5, Shift-JIS, CP437, or Windows-1252. Changing the encoding reloads the listing and leaves the original archive untouched.
 - **Keep existing files.** Extraction uses a private staging folder. LookZip checks paths, skips links and special files, and adds a number to conflicting names. It checks for source changes and commits the output only after the task succeeds.
-- **Create a ZIP locally.** Choose Fast, Normal, or Best compression. Filtering macOS metadata and reading back the entire ZIP for verification are enabled by default. All archive processing runs on your Mac.
+- **Create ZIP and 7z archives locally.** Choose Fast, Normal, or Best compression. Filtering macOS metadata and reading back the entire ZIP for verification are enabled by default. All archive processing runs on your Mac.
 
 ## Format support in the native-engine build
 
@@ -29,6 +31,20 @@ LookZip is a native macOS archive manager. Select an archive in Finder and press
 To protect a ZIP, press **⌘N**, select the files, then turn on **Encrypt with password** in the save panel. AES-256 is the default. Use ZipCrypto only for older apps because it offers weak protection. Both modes leave file and folder names visible. Include at least one nonempty file.
 
 Encrypted 7z and common encrypted RAR4/RAR5 samples, selected split archives, including mixed-case RAR volume extensions, and Deflate64 ZIP extraction use the bundled native 7-Zip helper. RAR creation is not supported. Support for individual compression methods varies. LookZip skips links and does not preserve all macOS permissions, ACLs, or extended attributes. Use it for documents and data rather than full system backups.
+
+### Split archives in the current source build
+
+Press **⌘N**, select files or folders, choose **ZIP** or **7z**, and select a preset or a custom integer under **Volume size**. Password protection works with both formats. Splitting is off by default. If the compressed archive fits in one volume, LookZip saves a single file. Otherwise it saves all volumes in a new folder named after the archive and adds a number if that name is taken.
+
+Keep all parts in the same directory. Press **⌘O** or drag one of the files below into LookZip to browse the archive, extract selected items, or extract everything. Use the main app to browse split ZIP files.
+
+| Format | File to open | Created by LookZip |
+|---|---|---|
+| Standard split ZIP | `Files.zip` or `Files.z01` | Yes, as `.z01`, `.z02`, …, `.zip` |
+| Byte-split ZIP | `Files.zip.001` | No |
+| Split 7z | `Files.7z.001` | Yes, as `.7z.001`, `.7z.002`, … |
+
+A set can contain up to 256 volumes and 100,000 entries. The minimum volume size is 65,536 bytes. The panel uses decimal units, so enter at least 66 when using KB. ZIP volumes are limited to 4 GB each. Allow roughly twice the final compressed size in free space while LookZip stages the archive and its volumes.
 
 ### Native 7-Zip helper
 
@@ -130,3 +146,7 @@ The detailed engineering notes are in Chinese. See the [roadmap](Docs/项目开�
 When [reporting a problem](https://github.com/meg4rt/lookZip/issues), include your macOS version, chip, LookZip version, archive format, and the steps to reproduce it. For a preview problem, mention whether the same file opens in the app. Share only non-sensitive samples and omit passwords.
 
 See the [third-party notices](Docs/第三方许可说明.md) and [libarchive license](Vendor/Licenses/libarchive.txt). The [7-Zip comparison](Docs/7-Zip与libarchive实测评估.md) documents an independent evaluation. The packaged application includes one native LookZip7z helper.
+
+### Finder services
+
+Launch LookZip once after installation. Use Finder’s Services menu to compress selected items together or separately. Smart Extract wraps multiple top-level items in a folder and preserves a single root item directly. Mixed selections skip nonarchives for extraction. Each volume set is extracted once. Jobs run sequentially and quick actions keep both items on name collisions.

@@ -16,6 +16,7 @@
 #include "Common/MyWindows.h"
 #include "Common/MyCom.h"
 #include "Common/UTFConvert.h"
+#include "Common/StringConvert.h"
 #include "Windows/PropVariant.h"
 #include "7zip/Archive/IArchive.h"
 #include "7zip/IPassword.h"

@@ -2,12 +2,18 @@ import CArchive
 import Darwin
 import Foundation
 
-public enum ProtectedFormat: String, Sendable {
-    case zip
+public enum ProtectedFormat: String, Sendable, Codable {
+    case zip, splitZIP
     case sevenZip = "7z"
     case rar, rar5
     case splitSevenZip = "*:r"
-    var label: String { self == .sevenZip || self == .splitSevenZip ? "7z" : rawValue.uppercased() }
+    var label: String {
+        switch self {
+        case .sevenZip, .splitSevenZip: "7z"
+        case .zip, .splitZIP: "ZIP"
+        case .rar, .rar5: rawValue.uppercased()
+        }
+    }
 
     static func detect(_ url: URL) throws -> Self? {
         let file = try FileHandle(forReadingFrom: url)

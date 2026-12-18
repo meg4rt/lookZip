@@ -4,6 +4,7 @@ import ArchiveUI
 import SwiftUI
 
 @main struct LookZipApp: App {
+    @NSApplicationDelegateAdaptor(FinderServiceProvider.self) private var services
     @StateObject private var model = Model()
     var body: some Scene {
         Window("LookZip", id: "main") {

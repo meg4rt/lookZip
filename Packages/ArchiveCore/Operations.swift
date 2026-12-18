@@ -88,7 +88,7 @@ final class Workspace {
         }
         close(ownerFD)
     }
-    func commit(_ payload: URL, name: String, directory: Bool) throws -> URL {
+    func commit(_ payload: URL, name: String, directory: Bool, skipExisting: Bool = false) throws -> URL {
         guard !name.isEmpty, name != ".", name != "..", !name.contains("/") else { throw ArchiveIssue.unsafe }
         var n = 1
         while true {
@@ -98,6 +98,7 @@ final class Workspace {
             let rc = lz_commit(payload.path, dest.path)
             if rc == 0 { return dest }
             guard rc == EEXIST else { throw ArchiveIssue.output }
+            if skipExisting { throw ArchiveIssue.conflict }
             n += 1
         }
     }
@@ -281,15 +282,28 @@ extension LibArchiveEngine {
         guard matches == 0 else { throw ArchiveIssue.changed }
         var stem = source.deletingPathExtension()
         if original.isMultipart {
-            if catalog?.format == .splitSevenZip { stem.deletePathExtension() }
-            else if stem.pathExtension.lowercased().hasPrefix("part") { stem.deletePathExtension() }
+            if catalog?.format == .splitSevenZip || catalog?.format == .splitZIP { stem.deletePathExtension() }
+            else if catalog?.format != .zip && stem.pathExtension.lowercased().hasPrefix("part") { stem.deletePathExtension() }
         }
         if stem.pathExtension.lowercased() == "tar" { stem.deletePathExtension() }
         try meter.update(0, "", force: true)
         try original.validate(source)
-        return .init(
-            url: try work.commit(payload, name: stem.lastPathComponent, directory: true), skipped: skipped,
-            renamed: renamed)
+        var item = payload
+        var name = stem.lastPathComponent
+        var isDirectory = true
+        if r.strategy == .smart || r.filterJunk {
+            // Only inspect the first two direct children, including hidden files.
+            guard let children = FileManager.default.enumerator(at: payload, includingPropertiesForKeys: nil,
+                options: [.skipsSubdirectoryDescendants]) else { throw ArchiveIssue.output }
+            guard let first = children.nextObject() as? URL else { throw ArchiveIssue.noExtractableItems }
+            if r.strategy == .smart && children.nextObject() == nil {
+                item = first
+                name = first.lastPathComponent
+                isDirectory = try first.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
+            }
+        }
+        let result = try work.commit(item, name: name, directory: isDirectory, skipExisting: r.skipExisting)
+        return .init(url: result, skipped: skipped, renamed: renamed)
     }
     public func create(request r: CompressionRequest, progress: @escaping ProgressHandler = { _ in })
         async throws -> ArchiveResult
@@ -308,6 +322,10 @@ extension LibArchiveEngine {
             guard sevenZipWriter != nil else { throw ArchiveIssue.helperUnavailable }
             guard r.destination.pathExtension.lowercased() == "7z" else { throw ArchiveIssue.output }
         }
+        if let limit = r.volumeSize {
+            try CompressionRequest.validateVolumeSize(limit, format: r.format)
+            guard r.destination.pathExtension.lowercased() == r.format.rawValue else { throw ArchiveIssue.output }
+        }
         let dir = r.destination.deletingLastPathComponent()
         let work = try Workspace(dir)
         let tmp = work.folder.appendingPathComponent("archive." + r.format.rawValue)
@@ -325,7 +343,10 @@ extension LibArchiveEngine {
                 {
                     return
                 }
-                let v = try url.resourceValues(forKeys: [
+                // A retried request can carry cached sizes from a previous transaction.
+                var fresh = url
+                fresh.removeAllCachedResourceValues()
+                let v = try fresh.resourceValues(forKeys: [
                     .isSymbolicLinkKey, .isDirectoryKey, .isRegularFileKey, .fileSizeKey,
                     .contentModificationDateKey,
                 ])
@@ -359,6 +380,44 @@ extension LibArchiveEngine {
         // Freeze the input manifest before opening the writer. Keep the original URL
         // so that an atomic replacement after the last read is also detected.
         let inputs = InputManifest()
+        func publish() throws -> ArchiveResult {
+            try Task.checkCancellation()
+            let size = try ArchiveSnapshot.read(tmp).size
+            guard let limit = r.volumeSize, size > limit else {
+                try inputs.validateAll()
+                return .init(url: try work.commit(tmp, name: r.destination.lastPathComponent, directory: false),
+                             skipped: skipped, renamed: renamed)
+            }
+            guard let protectedDecoder else { throw ArchiveIssue.helperUnavailable }
+            guard count <= ProtectedCatalogLimits.entries else { throw ArchiveIssue.helperLimit }
+            let extra: Int64 = r.format == .zip ? 4 : 0
+            guard size <= Int64.max - extra else { throw ArchiveIssue.capacity }
+            let totalBytes = size + extra
+            guard (totalBytes - 1) / limit < 256 else { throw ArchiveIssue.volumeLimit }
+            guard try freeSpace(dir) >= totalBytes else { throw ArchiveIssue.capacity }
+            let folder = work.folder.appendingPathComponent("parts", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            var splitting = Meter(total: totalBytes, notify: progress)
+            let writer = try VolumeWriter(source: tmp, folder: folder, request: r, limit: Int(limit)) { n, name in
+                try splitting.update(n, tr("正在分卷 ", "Splitting ") + name)
+            }
+            let entry = try writer.write(source: tmp, length: Int(size))
+            guard splitting.value == totalBytes else { throw ArchiveIssue.damaged }
+            var checking = Meter(total: totalBytes, notify: progress)
+            try writer.verify { n, name in
+                try checking.update(n, tr("正在校验分卷 ", "Verifying volume ") + name)
+            }
+            guard checking.value == totalBytes else { throw ArchiveIssue.damaged }
+            let format: ProtectedFormat = r.format == .zip ? .zip : .splitSevenZip
+            let catalog = try ProtectedCatalog.open(.init(entry, directoryPassword: r.password),
+                                                     format: format, decoder: protectedDecoder)
+            guard catalog.items.count == count else { throw ArchiveIssue.damaged }
+            try checking.update(0, tr("分卷校验完成", "Volumes verified"), force: true)
+            try inputs.validateAll()
+            let name = r.destination.deletingPathExtension().lastPathComponent
+            let group = try work.commit(folder, name: name, directory: true)
+            return .init(url: group.appendingPathComponent(entry.lastPathComponent), skipped: skipped, renamed: renamed)
+        }
         var manifest = SevenZipManifest(encrypted: r.password != nil)
         if r.format == .sevenZip {
             progress(.init(name: tr("正在检查文件…", "Checking files…"), bytes: 0, total: nil, rate: 0))
@@ -394,9 +453,7 @@ extension LibArchiveEngine {
             }
             // The writer reopens the output and checks every name, size, type and encryption flag.
             guard try ProtectedFormat.detect(tmp) == .sevenZip else { throw ArchiveIssue.damaged }
-            try inputs.validateAll()
-            return .init(url: try work.commit(tmp, name: r.destination.lastPathComponent, directory: false),
-                         skipped: skipped, renamed: renamed)
+            return try publish()
         }
 
         skipped = 0
@@ -499,9 +556,6 @@ extension LibArchiveEngine {
             return true
         }) {}
         guard checked == count else { throw ArchiveIssue.damaged }
-        try inputs.validateAll()
-        return .init(
-            url: try work.commit(tmp, name: r.destination.lastPathComponent, directory: false),
-            skipped: skipped, renamed: renamed)
+        return try publish()
     }
 }

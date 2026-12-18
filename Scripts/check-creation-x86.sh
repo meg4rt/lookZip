@@ -33,6 +33,21 @@ import Foundation
             else { throw ArchiveIssue.damaged }
             print("x86_64 ZIP passed", method)
         }
+        var random = Data(count: 192 << 10)
+        random.withUnsafeMutableBytes { arc4random_buf($0.baseAddress!, $0.count) }
+        try random.write(to: file)
+        for format in [CreationFormat.zip, .sevenZip] {
+            let password = "示例🍎" + UUID().uuidString
+            let target = root.appendingPathComponent("split." + format.rawValue)
+            let entry = try await engine.create(request: .init([file], to: target,
+                format: format, password: password, volumeSize: 65536)).url
+            guard try ArchiveSnapshot.archive(entry).volumeNames.count >= 3 else { throw ArchiveIssue.damaged }
+            let out = try await engine.extract(request: .init(.init(entry), to: root, password: password))
+            guard try Data(contentsOf: out.url.appendingPathComponent(file.lastPathComponent)) == random
+            else { throw ArchiveIssue.damaged }
+            print("x86_64 encrypted volumes passed", format)
+        }
+        try bytes.write(to: file)
         for level in [1, 6, 9] {
             for encrypted in [false, true] {
                 let password = encrypted ? "示例🍎" + UUID().uuidString : nil

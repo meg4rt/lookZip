@@ -14,7 +14,7 @@ if [[ ${1:-} == --fixtures ]]; then
   export LOOKZIP_RAR_FIXTURES="$work/fixtures"
 fi
 LOOKZIP_NATIVE_7ZIP="$LOOKZIP_NATIVE_7ZIP" Scripts/test.sh -c release \
-  --filter 'nativeWriterCreatesAndReopensSevenZip|createSevenZipRoundTrip|unicodeFolderSelectionEncrypted7z'
+  --filter 'nativeWriterCreatesAndReopensSevenZip|createSevenZipRoundTrip|unicodeFolderSelectionEncrypted7z|volumeRead|volumeWrite'
 LOOKZIP_NATIVE_RESOURCES=1 Scripts/test.sh -c release --filter nativeReaderWriterCancelsAndReleasesFiles
 if [[ -n ${LOOKZIP_RAR_FIXTURES:-} ]]; then
   [[ -d "$LOOKZIP_RAR_FIXTURES" ]]

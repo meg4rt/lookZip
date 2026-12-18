@@ -1,3 +1,8 @@
+# LookZip 1.0.18 开发版（构建 26）
+
+- 新增 Finder 服务、智能解压、批量压缩和分卷读写。
+- Apple Development 签名，未公证。
+
 # LookZip 1.0.17 Quick Look 开发候选版（构建 25）
 
 - 修复部分加密固实 RAR4 在 Finder 中被误报为损坏的问题。快速预览无法读取此类目录时，会提示使用 LookZip 主应用打开。

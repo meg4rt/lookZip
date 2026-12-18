@@ -7,9 +7,11 @@ public func tr(_ zh: String, _ en: String) -> String {
 public enum ArchiveIssue: Error, LocalizedError, Equatable {
     case protectedWriteLimit, manifestLimit, nothingToEncrypt, damaged, password, unsupported, unsafe, capacity, excessive, changed, encoding, index, empty, output,
         invalidSelection, helperUnavailable, helperTimeout, helperFailure, helperLimit, invalidPassphrase, encryptedDirectory, ambiguousMember, missingVolume, openFirstVolume
-    case passwordOrDamaged, fileLimit, unsupportedSolidRAR
+    case noExtractableItems, conflict, passwordOrDamaged, fileLimit, unsupportedSolidRAR, splitZIP, volumeLimit, invalidVolumeSize
     public var errorDescription: String? {
         switch self {
+        case .noExtractableItems: tr("没有可解压的项目。", "No items to extract.")
+        case .conflict: tr("已跳过同名项目。", "Skipped an existing destination.")
         case .damaged: tr("压缩包损坏、不完整或校验失败。", "The archive is incomplete or failed verification.")
         case .password: tr("请输入正确的压缩包密码。", "Enter the correct archive password.")
         case .passwordOrDamaged:
@@ -19,6 +21,9 @@ public enum ArchiveIssue: Error, LocalizedError, Equatable {
         case .encryptedDirectory: tr("目录已加密，请使用支持此格式的 LookZip 主应用打开。", "Encrypted directory. Open in LookZip with a compatible helper.")
         case .ambiguousMember: tr("此压缩包的条目无法按名称唯一识别。", "Archive members cannot be identified uniquely by name.")
         case .openFirstVolume: tr("请从第一个分卷打开压缩包。", "Open the first archive volume.")
+        case .splitZIP: tr("请在 LookZip 主应用中打开分卷 ZIP。", "Open the split ZIP in the LookZip app.")
+        case .invalidVolumeSize: tr("请输入有效的分卷大小，至少 65,536 字节，ZIP 每卷最多 4 GB。", "Use at least 65,536 bytes per volume. ZIP volumes are limited to 4 GB.")
+        case .volumeLimit: tr("最多支持 256 个分卷，请增大分卷大小。", "Up to 256 volumes are supported. Choose a larger volume size.")
         case .missingVolume: tr("分卷不完整或不可用，请检查所有分卷。", "Missing or unavailable archive volumes.")
         case .unsupportedSolidRAR: tr("当前引擎无法读取固实 RAR。", "The current engine cannot read solid RAR archives.")
         case .unsupported:
@@ -154,13 +159,20 @@ public enum ArchiveScanEvent: Sendable {
     case batch([ArchiveEntry])
     case finished(ArchiveSummary)
 }
+public enum ExtractionStrategy: Sendable { case namedFolder, smart }
 public struct ExtractionRequest: Sendable {
+    public let strategy: ExtractionStrategy
+    public let filterJunk, skipExisting: Bool
     public let source: ArchiveScanRequest, destination: URL, ids: Set<UInt64>?, folders: Set<String>,
         password: String?, allowLarge: Bool
     public init(
         _ source: ArchiveScanRequest, to: URL, ids: Set<UInt64>? = nil, folders: Set<String> = [],
-        password: String? = nil, allowLarge: Bool = false
+        password: String? = nil, allowLarge: Bool = false,
+        strategy: ExtractionStrategy = .namedFolder, filterJunk: Bool? = nil, skipExisting: Bool = false
     ) {
+        self.strategy = strategy
+        self.filterJunk = filterJunk ?? (strategy == .smart)
+        self.skipExisting = skipExisting
         self.source = source
         destination = to
         // Only a request without any selection represents the whole archive.
@@ -170,6 +182,7 @@ public struct ExtractionRequest: Sendable {
         self.allowLarge = allowLarge
     }
     func includes(_ e: ArchiveEntry) -> Bool {
+        if filterJunk && e.junk { return false }
         guard let ids, !ids.contains(e.id) else { return true }
         guard !folders.isEmpty else { return false }
         // Archives can contain a file and a directory with the same normalized path.
@@ -202,6 +215,14 @@ public struct CompressionRequest: Sendable {
     public let format: CreationFormat
     public let zipEncryption: ZIPEncryption
     public let encryptFilenames: Bool
+    public let volumeSize: Int64?
+
+    // Keep disk-relative offsets within the 32-bit fields of ordinary ZIP entries.
+    public static func validateVolumeSize(_ bytes: Int64, format: CreationFormat) throws {
+        guard bytes >= 65536, format != .zip || bytes <= 4_000_000_000 else {
+            throw ArchiveIssue.invalidVolumeSize
+        }
+    }
 
     public static func validatePassword(_ value: String) throws {
         guard !value.isEmpty, value.utf8.count < 512,
@@ -213,7 +234,8 @@ public struct CompressionRequest: Sendable {
     public let files: [URL], destination: URL, level: Int, filter: Bool, verify: Bool
     public init(_ files: [URL], to: URL, level: Int = 6, filter: Bool = true, verify: Bool = true,
                 format: CreationFormat = .zip, password: String? = nil,
-                zipEncryption: ZIPEncryption = .aes256, encryptFilenames: Bool = true) {
+                zipEncryption: ZIPEncryption = .aes256, encryptFilenames: Bool = true, volumeSize: Int64? = nil) {
+        self.volumeSize = volumeSize
         self.zipEncryption = zipEncryption
         self.encryptFilenames = format == .sevenZip && password != nil && encryptFilenames
         self.format = format

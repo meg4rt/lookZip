@@ -17,6 +17,7 @@
 		8D71C1D3FF93518EEC044542 /* Licenses.txt in Resources */ = {isa = PBXBuildFile; fileRef = 29A8C32DA8236BE404AD117B /* Licenses.txt */; };
 		B659926CEC114D0EA71C7291 /* AppIcon.icns in Resources */ = {isa = PBXBuildFile; fileRef = 63254BCF4FF56262E5AF0660 /* AppIcon.icns */; };
 		EBE5E98530AD57181B3249DA /* ArchiveUI in Frameworks */ = {isa = PBXBuildFile; productRef = FB9BB85081E488FD70B86FCC /* ArchiveUI */; };
+		EE3D146D995635A5B27BCAEF /* FinderServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1922343FEAB1D2933B5D8223 /* FinderServices.swift */; };
 		FC03FAA60723400944113E10 /* ArchiveUI in Frameworks */ = {isa = PBXBuildFile; productRef = 98376DB28DAE0685D54B3FC3 /* ArchiveUI */; };
 /* End PBXBuildFile section */
 
@@ -45,6 +46,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		1922343FEAB1D2933B5D8223 /* FinderServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FinderServices.swift; sourceTree = "<group>"; };
 		29A8C32DA8236BE404AD117B /* Licenses.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = Licenses.txt; sourceTree = "<group>"; };
 		33221CFD36ECADF94667955E /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
 		47E750D1B3B29A3D7758797A /* LookZip.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = LookZip.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -103,6 +105,7 @@
 			isa = PBXGroup;
 			children = (
 				33221CFD36ECADF94667955E /* App.swift */,
+				1922343FEAB1D2933B5D8223 /* FinderServices.swift */,
 				A451DDF20FF7F40303C846FA /* Info.plist */,
 				4D6EFF4572A6ECDC5F0DA69E /* Model.swift */,
 				AB9D0CAD8605F4C6E3F026ED /* Resources */,
@@ -243,6 +246,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				3120E04A2DC302E45290829D /* App.swift in Sources */,
+				EE3D146D995635A5B27BCAEF /* FinderServices.swift in Sources */,
 				1106B05C091E36A76802E875 /* Model.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

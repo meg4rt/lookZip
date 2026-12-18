@@ -20,6 +20,7 @@ int lz_preview_expired(struct lz_preview *);
 int lz_preview_open(struct archive *, struct lz_preview *, const char *);
 int archive_read_open_fd(struct archive *,int,size_t);
 uint32_t lz_crc_update(uint32_t,const void *,uint32_t);
+int archive_read_set_format_option(struct archive *, const char *, const char *, const char *);
 int archive_read_support_format_zip_seekable(struct archive *);
 int archive_read_support_format_rar(struct archive *);
 int archive_read_support_format_rar5(struct archive *);
