@@ -1,5 +1,6 @@
 import CArchive
 import Foundation
+import Darwin
 
 // Central directory cursor. Never materialize the entire ZIP directory for Quick Look.
 extension Data {
@@ -28,39 +29,93 @@ final class ZIPDirectory {
     private(set) var count = 0
     private(set) var directoryOffset = 0
     var large: Bool { count > 4096 || end - directoryOffset > 8 << 20 }
-    init(_ url: URL, _ encoding: FilenameEncoding) throws {
+    private(set) var previewDisks = 1
+    private var directoryDisk = 0
+    private var chunks = [(start: Int, length: Int, file: FileHandle)]()
+    init(_ url: URL, _ encoding: FilenameEncoding, preview: Bool = false, opened: FileHandle? = nil) throws {
         self.encoding = encoding
-        file = try FileHandle(forReadingFrom: url)
+        file = try opened ?? FileHandle(forReadingFrom: url)
         let length = Int(try file.seekToEnd())
         let locatorSize = 20
         let start = max(0, length - ZIPFooter.window)
         let tail = try read(start, length - start)
         guard let i = try ZIPFooter.offset(in: tail) else { throw ArchiveIssue.damaged }
-        guard try tail.long(i + 4) == 0 else { throw ArchiveIssue.splitZIP }
+        if try tail.long(i + 4) != 0 {
+            guard preview, let disks = try ZIPFooter.disks(in: tail), disks > 1, disks <= 256 else {
+                throw ArchiveIssue.splitZIP
+            }
+            previewDisks = disks
+            directoryDisk = try tail.word(i + 6)
+        }
         count = try tail.word(i + 10)
         position = try tail.long(i + 16)
         var size = try tail.long(i + 12)
         if i >= locatorSize, try tail.long(i - locatorSize) == 0x0706_4b50 {
+            guard try tail.long(i - 16) == previewDisks - 1 else { throw ArchiveIssue.splitZIP }
             let off = try tail.wide(i - 12)
             guard off <= length - 56 else { throw ArchiveIssue.damaged }
             let z = try read(off, 56)
-            guard try z.long(0) == 0x0606_4b50, try z.long(16) == 0, try z.long(20) == 0 else {
+            guard try z.long(0) == 0x0606_4b50, try z.long(16) == previewDisks - 1 else {
                 throw ArchiveIssue.unsupported
             }
+            directoryDisk = try z.long(20)
             count = try z.wide(32)
             size = try z.wide(40)
             position = try z.wide(48)
         }
-        guard size <= start + i, position <= start + i - size, count <= size / 46 else {
+        guard directoryDisk < previewDisks else { throw ArchiveIssue.damaged }
+        var boundary = start + i
+        if directoryDisk < previewDisks - 1 {
+            // Read only the disks containing metadata. No listing of the parent directory.
+            var base = 0
+            for disk in directoryDisk..<(previewDisks - 1) {
+                try Task.checkCancellation()
+                let part = url.deletingPathExtension().appendingPathExtension(String(format: "z%02d", disk + 1))
+                let other = try Self.previewFile(part)
+                let n = try other.seekToEnd()
+                guard n > 0, n <= Int.max - base - length else { throw ArchiveIssue.damaged }
+                chunks.append((base, Int(n), other))
+                base += Int(n)
+            }
+            chunks.append((base, length, file))
+            cache = Data()
+            cacheStart = 0
+            boundary += base
+        }
+        guard size <= boundary, position <= boundary - size, count <= size / 46 else {
             throw ArchiveIssue.damaged
         }
         directoryOffset = position
         end = position + size
     }
+    static func previewFile(_ url: URL) throws -> FileHandle {
+        let fd = open(url.path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW)
+        guard fd >= 0 else { throw errno == ENOENT ? ArchiveIssue.missingVolume : ArchiveIssue.splitZIP }
+        let stream = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var st = stat()
+        guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { throw ArchiveIssue.unsafe }
+        return stream
+    }
+
     private func read(_ at: Int, _ n: Int) throws -> Data {
+        guard at >= 0, n >= 0, at <= Int.max - n else { throw ArchiveIssue.damaged }
         if at < cacheStart || at + n > cacheStart + cache.count {
-            try file.seek(toOffset: UInt64(at))
-            cache = try file.read(upToCount: max(65536, n)) ?? Data()
+            if chunks.isEmpty {
+                try file.seek(toOffset: UInt64(at))
+                cache = try file.read(upToCount: max(65536, n)) ?? Data()
+            } else {
+                cache = Data()
+                for chunk in chunks where chunk.start + chunk.length > at {
+                    let offset = max(0, at - chunk.start)
+                    try chunk.file.seek(toOffset: UInt64(offset))
+                    let amount = min(chunk.length - offset, max(65536, n) - cache.count)
+                    guard let part = try chunk.file.read(upToCount: amount), part.count == amount else {
+                        throw ArchiveIssue.damaged
+                    }
+                    cache.append(part)
+                    if cache.count >= n { break }
+                }
+            }
             cacheStart = at
         }
         guard at - cacheStart + n <= cache.count else { throw ArchiveIssue.damaged }
@@ -120,7 +175,12 @@ final class ZIPDirectory {
                 date = Date(timeIntervalSince1970: Double(try field.long(1)))
             }
         }
-        guard offset < position, packed <= position - offset else { throw ArchiveIssue.damaged }
+        if previewDisks == 1 {
+            guard offset < position, packed <= position - offset else { throw ArchiveIssue.damaged }
+        } else {
+            // The compressed bytes and local header may be on an inaccessible earlier disk.
+            guard try header.word(34) <= directoryDisk else { throw ArchiveIssue.damaged }
+        }
         if date == nil {
             let d = try header.word(14)
             let t = try header.word(12)

@@ -4,7 +4,9 @@
 
 LookZip is a native macOS archive manager. Select an archive in Finder and press **Space** to inspect its directory tree with Quick Look. Open it in LookZip to search for a file, extract one folder, or unpack the entire archive. You can also create and verify ZIP and 7z archives.
 
-**1.0.19 native-engine development candidate** · macOS 13+ · Apple Silicon and Intel · English and Simplified Chinese
+**1.0.20 native-engine development candidate** · macOS 13+ · Apple Silicon and Intel · English and Simplified Chinese
+
+- **1.0.20** Preview split ZIP directories from the final disk. Cross-volume reads require access to sibling files.
 
 - **1.0.19** Stream split ZIP and 7z output directly into volumes.
 
@@ -38,7 +40,7 @@ Encrypted 7z and common encrypted RAR4/RAR5 samples, selected split archives, in
 
 Press **⌘N**, select files or folders, choose **ZIP** or **7z**, and select a preset or a custom integer under **Volume size**. Password protection works with both formats. Splitting is off by default. If the compressed archive fits in one volume, LookZip saves a single file. Otherwise it saves all volumes in a new folder named after the archive and adds a number if that name is taken.
 
-Keep all parts in the same directory. Press **⌘O** or drag one of the files below into LookZip to browse the archive, extract selected items, or extract everything. Use the main app to browse split ZIP files.
+Keep all parts in the same directory. Press **⌘O** or drag one of the files below into LookZip to browse the archive, extract selected items, or extract everything. Quick Look can read a split ZIP directory from its final .zip if metadata is accessible. If Finder restricts sibling volumes, open the set in LookZip.
 
 | Format | File to open | Created by LookZip |
 |---|---|---|

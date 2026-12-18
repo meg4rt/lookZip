@@ -22,9 +22,9 @@
 	<key>CFBundlePackageType</key>
 	<string>XPC!</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.19</string>
+	<string>1.0.20</string>
 	<key>CFBundleVersion</key>
-	<string>27</string>
+	<string>28</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>NSExtension</key>
@@ -35,6 +35,7 @@
 			<false/>
 			<key>QLSupportedContentTypes</key>
 			<array>
+				<string>app.lookzip.zip-first-volume</string>
 				<string>public.zip-archive</string>
 				<string>com.pkware.zip-archive</string>
 				<string>public.tar-archive</string>

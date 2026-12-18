@@ -6,9 +6,12 @@ public func bytes(_ n: Int64) -> String { ByteCountFormatter.string(fromByteCoun
 public func describe(_ summary: ArchiveSummary) -> String {
     var fields = [
         summary.format, tr("\(summary.files) 个文件", "\(summary.files) files"),
-        tr("\(summary.folders) 个文件夹", "\(summary.folders) folders"), bytes(summary.packed),
+        tr("\(summary.folders) 个文件夹", "\(summary.folders) folders"),
     ]
-    if !summary.partial && !summary.unknown && summary.bytes > 0 {
+    if summary.directoryOnly {
+        fields.append(tr("分卷目录 · 未校验全部分卷", "Split archive · volumes not verified"))
+    } else { fields.append(bytes(summary.packed)) }
+    if !summary.directoryOnly && !summary.partial && !summary.unknown && summary.bytes > 0 {
         fields.append(tr("展开后 ", "Unpacked ") + bytes(summary.bytes))
         let savings = Int(max(0, 100 * (1 - Double(summary.packed) / Double(summary.bytes))))
         if savings > 0 { fields.append(tr("节省 ", "Saved ") + "\(savings)%") }

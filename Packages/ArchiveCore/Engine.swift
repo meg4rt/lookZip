@@ -42,7 +42,8 @@ private final class PreviewInput {
         context = value
     }
     var expired: Bool { lz_preview_expired(context) != 0 }
-    deinit { lz_preview_free(context) }
+    var parts: OpaquePointer?
+    deinit { lz_parts_free(parts); lz_preview_free(context) }
 }
 
 final class Reader {
@@ -60,7 +61,8 @@ final class Reader {
     }
     init(_ request: ArchiveScanRequest, password: String? = nil, forceStreaming: Bool = false, remaining: Double? = nil) throws {
         self.request = request
-        let zip = try isZIP(request.url)
+        let joined = request.preview && request.snapshot?.isMultipart == true
+        let zip = try joined ? false : isZIP(request.url)
         if zip {
             let dir = try ZIPDirectory(request.url, request.encoding)
             if dir.large || forceStreaming {
@@ -83,6 +85,14 @@ final class Reader {
         }
         let input = try remaining.map { try PreviewInput(seconds: $0) }
         previewInput = input
+        if joined, let input, let snapshot = request.snapshot {
+            guard let parts = lz_parts_new(input.context) else { throw ArchiveIssue.capacity }
+            input.parts = parts
+            for member in snapshot.volumeNames {
+                let url = request.url.deletingLastPathComponent().appendingPathComponent(member)
+                guard lz_parts_add(parts, url.path) == 0 else { throw ArchiveIssue.missingVolume }
+            }
+        }
         func open(_ raw: Bool) throws -> OpaquePointer? {
             try withArchiveLocale { try openHandle(raw) }
         }
@@ -93,7 +103,7 @@ final class Reader {
             archive_read_support_filter_xz(r)
             if raw {
                 archive_read_support_format_raw(r)
-            } else if zip {
+            } else if zip || request.snapshot?.zipVolumeFormat == .splitZIP {
                 archive_read_support_format_zip_seekable(r)
                 // Preserve central directory ordinals. The extraction policy handles metadata.
                 guard archive_read_set_format_option(r, "zip", "mac-ext", nil) == 0 else {
@@ -107,7 +117,7 @@ final class Reader {
                 archive_read_support_format_rar5(r)
             }
             if let password, !password.isEmpty { archive_read_add_passphrase(r, password) }
-            let status = input.map { lz_preview_open(r, $0.context, request.url.path) }
+            let status = input?.parts.map { lz_parts_open(r, $0) } ?? input.map { lz_preview_open(r, $0.context, request.url.path) }
                 ?? archive_read_open_filename(r, request.url.path, 65536)
             if input?.expired == true {
                 archive_read_free(r)
@@ -270,7 +280,18 @@ actor ScanCursor {
             summary.snapshot = snapshot
             summary.packed = try snapshot.isMultipart ? snapshot.packedBytes : archiveSize(request.url)
             if request.preview && request.seconds <= 0 { return partialResult() }
-            if snapshot.isMultipart {
+            if request.preview && request.url.pathExtension == "001"
+                && ["zip","7z"].contains(request.url.deletingPathExtension().pathExtension.lowercased()) {
+                do {
+                    let set = try ArchiveSnapshot.archive(request.url)
+                    summary.snapshot = set
+                    summary.packed = try set.packedBytes
+                    let joined = ArchiveScanRequest(request.url, preview: true, snapshot: set)
+                    reader = try Reader(joined, remaining: request.seconds - (ProcessInfo.processInfo.systemUptime - started!))
+                } catch is PreviewExpired { return partialResult() }
+                catch let issue as ArchiveIssue { throw issue }
+                catch { throw ArchiveIssue.volumeAccess }
+            } else if snapshot.isMultipart {
                 guard let helper else { throw ArchiveIssue.helperUnavailable }
                 if let format = snapshot.zipVolumeFormat {
                     try activateHelper(format, decoder: helper)
@@ -279,9 +300,17 @@ actor ScanCursor {
                     try activateHelper(kind == .sevenZip ? .splitSevenZip : kind, decoder: helper)
                 }
             } else if ArchiveSnapshot.isZIPPart(request.url) {
-                throw ArchiveIssue.splitZIP
+                guard request.preview, request.url.pathExtension.lowercased().hasPrefix("z") else { throw ArchiveIssue.splitZIP }
+                let last = request.url.deletingPathExtension().appendingPathExtension("zip")
+                let handle = try ZIPDirectory.previewFile(last)
+                let listing = try ZIPDirectory(last, request.encoding, preview: true, opened: handle)
+                guard listing.previewDisks > 1 else { throw ArchiveIssue.missingVolume }
+                zip = listing
+                summary.format = "ZIP"
+                summary.directoryOnly = true
             } else if try isZIP(request.url) {
-                zip = try ZIPDirectory(request.url, request.encoding)
+                zip = try ZIPDirectory(request.url, request.encoding, preview: request.preview)
+                summary.directoryOnly = (zip?.previewDisks ?? 1) > 1
                 summary.format = "ZIP"
             } else {
                 let remaining = request.seconds - (ProcessInfo.processInfo.systemUptime - started!)

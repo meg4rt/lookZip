@@ -30,9 +30,12 @@ func volumeReadInfoZIP() async throws {
     let last = f.url("test.zip")
     #expect(throws: ArchiveIssue.openFirstVolume) { try ArchiveSnapshot.archive(middle) }
     for entry in [last, f.url("test.z01")] {
-        await #expect(throws: ArchiveIssue.splitZIP) {
-            for try await _ in engine.scan(request: .init(entry, preview: true)) {}
+        var names = [String]()
+        for try await event in engine.scan(request: .init(entry, preview: true)) {
+            if case .batch(let batch) = event { names += batch.map(\.path) }
+            if case .finished(let info) = event { #expect(info.directoryOnly) }
         }
+        #expect(names == ["body.bin", "other.txt"])
     }
     let snap = try ArchiveSnapshot.archive(last)
     #expect(snap.volumeNames.count == 4)
@@ -70,6 +73,11 @@ func volumeReadByteSplitZIP() async throws {
     let source = f.url("parts.zip.001")
     try archive.dropLast(10).write(to: source)
     try archive.suffix(10).write(to: f.url("parts.zip.002"))
+    var preview = [String]()
+    for try await event in engine.scan(request: .init(source, preview: true)) {
+        if case .batch(let entries) = event { preview += entries.map(\.path) }
+    }
+    #expect(preview == ["body.bin"])
     let output = try await engine.extract(request: .init(.init(source), to: f.root))
     #expect(try Data(contentsOf: output.url.appendingPathComponent("body.bin")) == bytes)
     #expect(throws: ArchiveIssue.openFirstVolume) { try ArchiveSnapshot.archive(f.url("parts.zip.002")) }
@@ -162,6 +170,11 @@ func volumeWriteCentralDirectorySpansDisks() async throws {
     let file = try await engine.create(request: .init([f.url("many")], to: f.url("batch.zip"), volumeSize: 65536)).url
     let snap = try ArchiveSnapshot.archive(file)
     #expect(snap.volumeNames.count >= 3)
+    var previewCount = 0
+    for try await event in engine.scan(request: .init(file, preview: true)) {
+        if case .batch(let entries) = event { previewCount += entries.count }
+    }
+    #expect(previewCount == 1001)
     var selected: UInt64?
     for try await event in engine.scan(request: .init(file)) {
         if case .batch(let entries) = event, let e = entries.first(where: { $0.name == "item-999.txt" }) {
@@ -308,4 +321,32 @@ func volumeWriteWithoutWholeArchive(format: CreationFormat) async throws {
         }
     }
     #expect(try ArchiveSnapshot.archive(entry.url).volumeNames.count == 4)
+}
+
+@Test func volumeReadOnlyLastDisk() async throws {
+    let f = try Fixture()
+    try payload().write(to: f.url("data"))
+    try f.run("/usr/bin/zip", ["-q", "-0", "-s", "64k", "set.zip", "data"])
+    try FileManager.default.removeItem(at: f.url("set.z01"))
+    var paths = [String]()
+    for try await event in f.engine.scan(request: .init(f.url("set.zip"), preview: true)) {
+        if case .batch(let items) = event { paths += items.map(\.path) }
+        if case .finished(let info) = event { #expect(info.directoryOnly) }
+    }
+    #expect(paths == ["data"])
+    #expect(throws: ArchiveIssue.missingVolume) { try ArchiveSnapshot.archive(f.url("set.zip")) }
+}
+
+@Test(.enabled(if: tool != nil))
+func volumeRead7zPreview() async throws {
+    let f = try Fixture()
+    let engine = try volumeEngine()
+    let source = f.url("data.bin")
+    try payload().write(to: source)
+    let entry = try await engine.create(request: .init([source], to: f.url("data.7z"), format: .sevenZip, volumeSize: 65536))
+    var names = [String]()
+    for try await event in f.engine.scan(request: .init(entry.url, preview: true)) {
+        if case .batch(let batch) = event { names += batch.map(\.path) }
+    }
+    #expect(names == ["data.bin"])
 }

@@ -70,3 +70,8 @@ int archive_write_set_passphrase(struct archive *,const char *);
 int archive_entry_is_data_encrypted(struct archive_entry *);
 int archive_read_data_block(struct archive *,const void **,size_t *,int64_t *);
 int archive_write_data_block(struct archive *,const void *,size_t,int64_t);
+struct lz_parts;
+struct lz_parts *lz_parts_new(struct lz_preview *);
+void lz_parts_free(struct lz_parts *);
+int lz_parts_add(struct lz_parts *, const char *);
+int lz_parts_open(struct archive *, struct lz_parts *);
