@@ -18,3 +18,6 @@ Docs/tests.log
 *.provisionprofile
 .env
 .env.local
+Release/*-source.tar.gz
+__pycache__/
+Vendor/7zip/*.tar.xz

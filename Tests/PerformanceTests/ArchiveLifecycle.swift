@@ -18,7 +18,7 @@ private func measure(_ scenario: String, _ iteration: Int) throws -> ResourceSam
 func archiveLifecycleRegression() async throws {
     let f = try Fixture()
     let env = ProcessInfo.processInfo.environment
-    let exe = URL(fileURLWithPath: try #require(env["LOOKZIP_TEST_7ZZ"]))
+    let exe = URL(fileURLWithPath: try #require(env["LOOKZIP_NATIVE_7ZIP"]))
     let root = URL(fileURLWithPath: try #require(env["LOOKZIP_RAR_FIXTURES"]))
     let engine = LibArchiveEngine(protectedDecoder: SevenZipProcessRunner(executable: exe, timeout: 10))
     let rar = root.appendingPathComponent("rar5_solid_encrypted_filenames.rar")

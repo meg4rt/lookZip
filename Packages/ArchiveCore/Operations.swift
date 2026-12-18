@@ -305,7 +305,7 @@ extension LibArchiveEngine {
     {
         if let password = r.password { try CompressionRequest.validatePassword(password) }
         if r.format == .sevenZip {
-            guard sevenZipWriter != nil, r.password == nil || protectedDecoder != nil else { throw ArchiveIssue.helperUnavailable }
+            guard sevenZipWriter != nil else { throw ArchiveIssue.helperUnavailable }
             guard r.destination.pathExtension.lowercased() == "7z" else { throw ArchiveIssue.output }
         }
         let dir = r.destination.deletingLastPathComponent()
@@ -360,7 +360,6 @@ extension LibArchiveEngine {
         // so that an atomic replacement after the last read is also detected.
         let inputs = InputManifest()
         var manifest = SevenZipManifest(encrypted: r.password != nil)
-        var expected = [String: Int64]()
         if r.format == .sevenZip {
             progress(.init(name: tr("正在检查文件…", "Checking files…"), bytes: 0, total: nil, rate: 0))
         }
@@ -370,7 +369,6 @@ extension LibArchiveEngine {
             try inputs.record(url, as: path, stamp: stamp)
             if r.format == .sevenZip {
                 try manifest.append(url, path: path, folder: folder, size: n, stamp: stamp)
-                if r.password != nil { expected[path] = folder ? -1 : n }
             }
             guard n <= Int64.max - total else { throw ArchiveIssue.capacity }
             total += n
@@ -394,16 +392,8 @@ extension LibArchiveEngine {
                 try meter.update(Int(bytes - meter.value), label, force: changed || bytes == total)
                 try Task.checkCancellation()
             }
-            manifest = SevenZipManifest(encrypted: false) // Release the binary records before listing.
+            // The writer reopens the output and checks every name, size, type and encryption flag.
             guard try ProtectedFormat.detect(tmp) == .sevenZip else { throw ArchiveIssue.damaged }
-            if let password = r.password, let protectedDecoder {
-                let parser = ProtectedListingParser(verifying: &expected)
-                try protectedDecoder.readDirectory(tmp, format: .sevenZip,
-                                                   password: r.encryptFilenames ? password : nil) {
-                    try parser.feed($0)
-                }
-                _ = try parser.finish()
-            }
             try inputs.validateAll()
             return .init(url: try work.commit(tmp, name: r.destination.lastPathComponent, directory: false),
                          skipped: skipped, renamed: renamed)

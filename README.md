@@ -4,9 +4,9 @@
 
 LookZip is a native macOS archive manager. Select an archive in Finder and press **Space** to inspect its directory tree with Quick Look. Open it in LookZip to search for a file, extract one folder, or unpack the entire archive. You can also create and verify ZIP files.
 
-**1.0.14 developer preview** · macOS 13+ · Apple Silicon and Intel · English and Simplified Chinese
+**1.0.15 native-engine development candidate** · macOS 13+ · Apple Silicon and Intel · English and Simplified Chinese
 
-> The signed development build launched on an Intel Mac running macOS 13.7.8. Archive round trips and a standalone preview controller passed on that Mac. Finder integration and other Ventura configurations still need verification. See the [compatibility report](Docs/系统兼容性报告.md).
+> The native archive helper has passed development-sample tests for ZIP, 7z, RAR4/RAR5 and split archives. The Universal 2 build passed local and Rosetta checks. Physical Intel testing of this version, Finder integration, distribution license review and notarization remain pending.
 
 ## Highlights
 
@@ -16,25 +16,27 @@ LookZip is a native macOS archive manager. Select an archive in Finder and press
 - **Keep existing files.** Extraction uses a private staging folder. LookZip checks paths, skips links and special files, and adds a number to conflicting names. It checks for source changes and commits the output only after the task succeeds.
 - **Create a ZIP locally.** Choose Fast, Normal, or Best compression. Filtering macOS metadata and reading back the entire ZIP for verification are enabled by default. All archive processing runs on your Mac.
 
-## Format support in the standard build
+## Format support in the native-engine build
 
 | Format | Browse and extract | Create |
 |---|---|---|
 | ZIP and ZIP64 | Yes | Yes |
 | ZipCrypto and AES ZIP | Enter the password in the app | AES-256 or ZipCrypto |
-| RAR, RAR5, 7z | Common unencrypted archives | No |
+| RAR, RAR5, 7z | Native reader, including encrypted and selected split archives, including mixed-case RAR volume extensions | 7z |
 | TAR, TAR.GZ / TGZ, TAR.BZ2, TAR.XZ | Yes | No |
 | GZ, BZ2, XZ | Single compressed file | No |
 
 To protect a ZIP, press **⌘N**, select the files, then turn on **Encrypt with password** in the save panel. AES-256 is the default. Use ZipCrypto only for older apps because it offers weak protection. Both modes leave file and folder names visible. Include at least one nonempty file.
 
-Encrypted RAR and 7z, split archives, and Deflate64 extraction are outside the standard build. Support for individual compression methods varies. LookZip skips links and does not preserve all macOS permissions, ACLs, or extended attributes. Use it for documents and data rather than full system backups.
+Encrypted 7z and common encrypted RAR4/RAR5 samples, selected split archives, including mixed-case RAR volume extensions, and Deflate64 ZIP extraction use the bundled native 7-Zip helper. RAR creation is not supported. Support for individual compression methods varies. LookZip skips links and does not preserve all macOS permissions, ACLs, or extended attributes. Use it for documents and data rather than full system backups.
 
-### Local 1.0.14 experiment
+### Native 7-Zip helper
 
-The [7zz test build](Docs/构建发布指南.md#本地-7zz-试验版) adds Deflate64 extraction, encrypted RAR and 7z reading, and selected split archives in the app. Press **⌘N**, select the inputs, then choose **7z** in the save panel. Turn on **Encrypt with password**. **Encrypt filenames** is selected by default and can be turned off. ZIP remains the default. Quick Look runs without 7zz.
+LookZip 1.0.15 uses one bundled C++ helper for 7z creation and verification, encrypted archive reading, split archives, and Deflate64 ZIP extraction. The app does not bundle the 7zz command-line program. Quick Look remains on its lightweight ZIP and libarchive readers.
 
-**7z creation reads the originals directly.** Keep the inputs in place until verification finishes. The local test build uses a separate native 7-Zip writer, shows progress for compression and full verification, and stores only the temporary archive and transaction metadata on the destination. Encrypted 7z creation checks the estimated directory size before writing. The helper accepts up to 100,000 entries and 64 MiB of listing text for single-volume 7z archives. RAR and split 7z listings retain the 32 MiB limit.
+To create an encrypted 7z, press **⌘N**, select inputs, choose **7z**, enable password protection, and enter the password twice. Filename encryption is on by default. ZIP remains the default. The helper reads source files directly, reports compression and verification progress, and limits encrypted listings by size and entry count.
+
+The native helper includes 7-Zip 26.06 under LGPL terms with an unRAR restriction, plus BSD components. LookZip does not create RAR archives. The release workflow prepares a matching source offer. See [third-party notices](Docs/第三方许可说明.md).
 
 ## Install
 
@@ -75,7 +77,7 @@ cd lookZip
 
 ### Quick local build
 
-A fresh checkout uses the system libarchive. This is the shortest path to trying LookZip on the current Mac.
+The first script build downloads and verifies the 7-Zip 26.06 sources. A fresh checkout uses the system libarchive. This is the shortest path to trying LookZip on the current Mac.
 
 ~~~sh
 Scripts/build.sh --native
@@ -127,4 +129,4 @@ The detailed engineering notes are in Chinese. See the [roadmap](Docs/项目开�
 
 When [reporting a problem](https://github.com/meg4rt/lookZip/issues), include your macOS version, chip, LookZip version, archive format, and the steps to reproduce it. For a preview problem, mention whether the same file opens in the app. Share only non-sensitive samples and omit passwords.
 
-See the [third-party notices](Docs/第三方许可说明.md) and [libarchive license](Vendor/Licenses/libarchive.txt). The [7-Zip comparison](Docs/7-Zip与libarchive实测评估.md) documents an independent evaluation. The standard build omits both 7-Zip helpers.
+See the [third-party notices](Docs/第三方许可说明.md) and [libarchive license](Vendor/Licenses/libarchive.txt). The [7-Zip comparison](Docs/7-Zip与libarchive实测评估.md) documents an independent evaluation. The packaged application includes one native LookZip7z helper.

@@ -2,14 +2,12 @@
 # Exercise the Intel core and helper even when SwiftPM only ships an arm64 test host.
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
-: "${LOOKZIP_TEST_7ZZ:?Set the absolute path to the Universal 7zz test helper}"
+: "${LOOKZIP_NATIVE_7ZIP:?Set the absolute path to the Universal LookZip7z test helper}"
 [[ -s Vendor/libarchive/liblookarchive.a ]] || { echo 'Build pinned libarchive first.' >&2; exit 1; }
 scratch=$(mktemp -d "$LOOKZIP_BUILD/intel-creation.XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT
-lipo "$LOOKZIP_TEST_7ZZ" -thin x86_64 -output "$scratch/7zz"
-lipo "$(dirname "$LOOKZIP_TEST_7ZZ")/LookZip7z" -thin x86_64 -output "$scratch/LookZip7z"
+lipo "$LOOKZIP_NATIVE_7ZIP" -thin x86_64 -output "$scratch/LookZip7z"
 codesign --verify --strict "$scratch/LookZip7z"
-codesign --verify --strict "$scratch/7zz"
 args=(-c release --triple "x86_64-apple-macosx${MACOSX_DEPLOYMENT_TARGET}")
 spm build "${args[@]}" --target ArchiveCore
 bin=$(spm build "${args[@]}" --show-bin-path)
@@ -20,7 +18,7 @@ import Foundation
 @main struct RoundTrip {
     static func main() async throws {
         let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
-        let helper = SevenZipProcessRunner(executable: root.appendingPathComponent("7zz"))
+        let helper = SevenZipProcessRunner(executable: root.appendingPathComponent("LookZip7z"))
         let engine = LibArchiveEngine(deflate64: helper, protectedDecoder: helper, sevenZipWriter: helper)
         let file = root.appendingPathComponent("样本🍎.txt")
         let bytes = Data(String(repeating: "LookZip 归档\n", count: 32_768).utf8)
@@ -63,10 +61,10 @@ swiftc -O -swift-version 6 -target "x86_64-apple-macosx${MACOSX_DEPLOYMENT_TARGE
     Vendor/libarchive/liblookarchive.a -lz -lbz2 -llzma -liconv -lsqlite3 -framework Security \
     -o "$scratch/RoundTrip"
 if [[ ${1:-} == --export ]]; then
-    # Copy only the standalone probe and its two helpers, never test inputs or passwords.
+    # Copy only the standalone probe and its helper, never test inputs or passwords.
     destination=${2:?Supply a new directory for the Intel probe}
     mkdir -m 700 "$destination"
-    cp "$scratch/"{RoundTrip,7zz,LookZip7z} "$destination/"
+    cp "$scratch/"{RoundTrip,LookZip7z} "$destination/"
 else
     arch -x86_64 "$scratch/RoundTrip" "$scratch"
 fi

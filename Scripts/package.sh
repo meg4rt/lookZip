@@ -12,8 +12,9 @@ else exit 2;fi
 if [[ $mode == --release ]]; then export LOOKZIP_SIGNING=distribution; fi
 source Scripts/signing.sh
 Scripts/build.sh
+Scripts/check-native-bundle.sh .build/LookZip.app
 if [[ $mode == --release ]];then
-  for binary in .build/LookZip.app/Contents/MacOS/LookZip .build/LookZip.app/Contents/PlugIns/LookZipPreview.appex/Contents/MacOS/LookZipPreview;do
+  for binary in .build/LookZip.app/Contents/Helpers/LookZip7z .build/LookZip.app/Contents/MacOS/LookZip .build/LookZip.app/Contents/PlugIns/LookZipPreview.appex/Contents/MacOS/LookZipPreview;do
     if otool -L "$binary" | grep -Eq 'libarchive|/opt/homebrew|/usr/local';then echo 'Unexpected dynamic dependency';exit 1;fi
   done
 fi
@@ -24,6 +25,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 ditto --norsrc --noextattr .build/LookZip.app "$stage/LookZip.app"
+Scripts/check-native-bundle.sh "$stage/LookZip.app"
 ln -s /Applications "$stage/Applications"
 dmg="Release/$name.dmg"
 hdiutil create -fs HFS+ -format UDZO -volname LookZip -srcfolder "$stage" -ov "$dmg"
@@ -33,6 +35,12 @@ if [[ $mode == --local ]];then
   codesign --force --sign "$identity" --identifier app.lookzip.mac.dev.dmg "$dmg"
   codesign --verify --strict "$dmg"
 fi
+files=("$name.dmg")
+if [[ $mode == --local ]]; then files+=("$name.zip"); fi
+if [[ $engine == pinned-* ]]; then
+  Scripts/source-offer.sh "Release/$name-source.tar.gz"
+  files+=("$name-source.tar.gz")
+fi
 if [[ $mode == --release ]];then
   codesign --force --timestamp --sign "$DEVELOPER_ID" "$dmg"
   xcrun notarytool submit "$dmg" --keychain-profile "$NOTARY_PROFILE" --wait
@@ -40,4 +48,4 @@ if [[ $mode == --release ]];then
   xcrun stapler validate "$dmg"
 fi
 hdiutil verify "$dmg"
-(cd Release && shasum -a 256 "$name".* > SHA256SUMS)
+(cd Release && shasum -a 256 "${files[@]}" > SHA256SUMS && shasum -a 256 -c SHA256SUMS)

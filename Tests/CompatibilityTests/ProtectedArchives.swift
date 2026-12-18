@@ -4,11 +4,12 @@ import Testing
 @testable import ArchiveCore
 @testable import SevenZipSupport
 
-private let toolPath = ProcessInfo.processInfo.environment["LOOKZIP_TEST_7ZZ"]
+private let native = ProcessInfo.processInfo.environment["LOOKZIP_NATIVE_7ZIP"]
+private let externalCLI = ProcessInfo.processInfo.environment["LOOKZIP_EXTERNAL_7ZIP_CLI"]
 private let fixturePath = ProcessInfo.processInfo.environment["LOOKZIP_RAR_FIXTURES"]
 
 private func protectedEngine() throws -> LibArchiveEngine {
-    let tool = SevenZipProcessRunner(executable: URL(fileURLWithPath: try #require(toolPath)), timeout: 10)
+    let tool = SevenZipProcessRunner(executable: URL(fileURLWithPath: try #require(native)), timeout: 10)
     return LibArchiveEngine(deflate64: tool, protectedDecoder: tool)
 }
 
@@ -22,7 +23,7 @@ private func list(_ engine: LibArchiveEngine, _ url: URL, _ password: String? = 
     return entries
 }
 
-@Test(.enabled(if: toolPath != nil), arguments: [true, false])
+@Test(.enabled(if: externalCLI != nil && native != nil), arguments: [true, false])
 func protectedSevenZip(hidden: Bool) async throws {
     let f = try Fixture()
     let engine = try protectedEngine()
@@ -33,7 +34,7 @@ func protectedSevenZip(hidden: Bool) async throws {
     try f.make("empty.txt", "")
     let url = f.url("protected.7z")
     let proc = Process()
-    proc.executableURL = URL(fileURLWithPath: try #require(toolPath))
+    proc.executableURL = URL(fileURLWithPath: try #require(externalCLI))
     proc.arguments = [
         "a", "-t7z", "-mmt=1", hidden ? "-mhe=on" : "-mhe=off", "-p", "-bd", "-bso0",
         "--", url.path, "项目", "empty.txt",
@@ -54,7 +55,8 @@ func protectedSevenZip(hidden: Bool) async throws {
     let target = try #require(entries.first { $0.path == filename })
     #expect(target.isEncrypted)
     for key: String? in [nil, "incorrect"] {
-        await #expect(throws: ArchiveIssue.password) {
+        let expected: ArchiveIssue = key == nil || hidden ? .password : .passwordOrDamaged
+        await #expect(throws: expected) {
             _ = try await engine.extract(
                 request: .init(.init(url), to: f.root, ids: [target.id], password: key))
         }
@@ -87,7 +89,7 @@ func protectedSevenZip(hidden: Bool) async throws {
 }
 
 @Test(
-    .enabled(if: toolPath != nil && fixturePath != nil),
+    .enabled(if: native != nil && fixturePath != nil),
     arguments: [
         "rar4_encrypted_filenames.rar", "rar5_encrypted_filenames.rar",
         "rar4_solid_encrypted.rar", "rar5_solid_encrypted.rar",
@@ -105,7 +107,9 @@ func protectedRAR(sample: String) async throws {
     let entries = try await list(exe, url, hidden ? "password" : nil)
     let chosen = try #require(entries.first { $0.name == "b.txt" })
     for pw: String? in [nil, "wrong"] {
-        await #expect(throws: ArchiveIssue.password) {
+        // RAR4 does not have RAR5's explicit wrong-password result for file data.
+        let expected: ArchiveIssue = pw != nil && !hidden && sample.hasPrefix("rar4") ? .passwordOrDamaged : .password
+        await #expect(throws: expected) {
             _ = try await exe.extract(request: .init(.init(url), to: f.root, ids: [chosen.id], password: pw))
         }
     }
@@ -120,23 +124,45 @@ func protectedRAR(sample: String) async throws {
     }
 }
 
+func listingHeader(_ count: UInt32) -> Data {
+    var data = Data("LZL2".utf8)
+    withUnsafeBytes(of: count.littleEndian) { data.append(contentsOf: $0) }
+    return data
+}
+
+func listingRecord(_ name: String, flags: UInt8 = 12, ticks: UInt64 = 116444736000000000) -> Data {
+    var data = Data()
+    func put<T: FixedWidthInteger>(_ value: T) {
+        withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) }
+    }
+    put(UInt32(name.utf8.count))
+    put(flags)
+    put(UInt64(4))
+    put(UInt64.max)
+    put(ticks)
+    put(UInt32(0))
+    data.append(contentsOf: name.utf8)
+    return data
+}
+
 @Test func protectedCatalogValidation() throws {
-    func item(_ name: String) -> String { "Path = \(name)\nSize = 1\nEncrypted = +\nCRC = 01020304\n\n" }
     for name in ["../outside", "/absolute", "C:/file"] {
         #expect(throws: ArchiveIssue.unsafe) {
-            _ = try ProtectedCatalog.parse(Data(item(name).utf8), format: .sevenZip)
+            try ProtectedCatalog.parse(listingHeader(1) + listingRecord(name), format: .sevenZip)
         }
     }
-    #expect(throws: ArchiveIssue.ambiguousMember) {
-        _ = try ProtectedCatalog.parse(Data((item("a") + item("a")).utf8), format: .rar)
-    }
-    let links = try ProtectedCatalog.parse(
-        Data("Path = abc\nSize = 3\nEncrypted = -\nSymbolic Link = x\n".utf8), format: .rar5)
+    let pair = listingHeader(2) + listingRecord("a") + listingRecord("a")
+    let duplicate = try ProtectedCatalog.parse(pair, format: .rar)
+    #expect(duplicate.items.map(\.id) == [1,2])
+    let links = try ProtectedCatalog.parse(listingHeader(1) + listingRecord("abc", flags: 2), format: .rar5)
     #expect(links.items.first?.entry.type == .other)
+    for invalid in [Data(), Data(pair.dropLast()), pair + [1], listingHeader(1) + listingRecord("file", flags: 3)] {
+        #expect(throws: ArchiveIssue.damaged) { try ProtectedCatalog.parse(invalid, format: .sevenZip) }
+    }
 }
 
 @Test(
-    .enabled(if: toolPath != nil && fixturePath != nil),
+    .enabled(if: native != nil && fixturePath != nil),
     arguments: ["split.7z.001", "rar5_multiarchive.part01.rar"])
 func protectedVolumeSet(first: String) async throws {
     let f = try Fixture()
@@ -184,7 +210,7 @@ private struct UnexpectedHelper: ProtectedArchiveDecoder {
         throw ArchiveIssue.helperFailure
     }
     func extractMembers(
-        _ names: [String], from url: URL, format: ProtectedFormat, password: String?,
+        _ ids: [UInt64], from url: URL, format: ProtectedFormat, password: String?,
         size: Int64, write: (UnsafeRawBufferPointer) throws -> Void
     ) throws {
         Issue.record("Unexpected helper extraction")
@@ -212,12 +238,12 @@ private struct UnexpectedHelper: ProtectedArchiveDecoder {
     }
 }
 
-@Test(.enabled(if: toolPath != nil)) func protectedGeneratedVolumes() async throws {
+@Test(.enabled(if: externalCLI != nil && native != nil)) func protectedGeneratedVolumes() async throws {
     let f = try Fixture()
     let engine = try protectedEngine()
     let source = try f.make("example.txt", String(repeating: "local test data\n", count: 8192))
     try f.run(
-        try #require(toolPath),
+        try #require(externalCLI),
         ["a", "-t7z", "-mx=0", "-v32k", "-bd", "-bso0", "--", "example.7z", "example.txt"])
     let first = f.url("example.7z.001")
     let entries = try await list(engine, first)
@@ -231,9 +257,7 @@ private struct UnexpectedHelper: ProtectedArchiveDecoder {
 }
 
 @Test func protectedParserHandlesByteBoundaries() throws {
-    let listing = Data(
-        "\nEnter password:\nPath = 资料/文件🌍\r\nSize = 9\r\nEncrypted = +\r\nCRC = 00000000\r\n\r\nPath = second\nSize = 0\nEncrypted = -"
-            .utf8)
+    let listing = listingHeader(2) + listingRecord("资料/文件🌍") + listingRecord("second")
     for n in [1, 2, 7, 37, 1024] {
         let parser = ProtectedListingParser(format: .sevenZip)
         try listing.withUnsafeBytes { raw in
@@ -246,7 +270,7 @@ private struct UnexpectedHelper: ProtectedArchiveDecoder {
         #expect(items.first?.entry.rawPath == Data("资料/文件🌍".utf8))
     }
     let parser = ProtectedListingParser(format: .sevenZip)
-    let huge = Data(repeating: 65, count: 131073)
+    let huge = listingHeader(100001)
     #expect(throws: ArchiveIssue.helperLimit) { try huge.withUnsafeBytes { try parser.feed($0) } }
 }
 
@@ -266,7 +290,7 @@ private struct UnexpectedHelper: ProtectedArchiveDecoder {
     }
 }
 
-@Test(.enabled(if: toolPath != nil && fixturePath != nil))
+@Test(.enabled(if: native != nil && fixturePath != nil))
 func renamedSingleRAROpens() async throws {
     let f = try Fixture()
     let fixtures = URL(fileURLWithPath: try #require(fixturePath))
@@ -284,18 +308,18 @@ private struct DamagedListing: ProtectedArchiveDecoder {
         receive: (UnsafeRawBufferPointer) throws -> Void
     ) throws { throw ArchiveIssue.damaged }
     func extractMembers(
-        _ names: [String], from url: URL, format: ProtectedFormat, password: String?,
+        _ ids: [UInt64], from url: URL, format: ProtectedFormat, password: String?,
         size: Int64, write: (UnsafeRawBufferPointer) throws -> Void
     ) throws {
         Issue.record("Attempt to extract damaged input")
     }
 }
 
-@Test(.enabled(if: toolPath != nil)) func intactVolumeSetPreservesDamage() async throws {
+@Test(.enabled(if: externalCLI != nil && native != nil)) func intactVolumeSetPreservesDamage() async throws {
     let f = try Fixture()
     try f.make("input.txt", String(repeating: "data", count: 65536))
     try f.run(
-        try #require(toolPath), ["a", "-t7z", "-mx=0", "-v32k", "-bd", "-bso0", "--", "test.7z", "input.txt"])
+        try #require(externalCLI), ["a", "-t7z", "-mx=0", "-v32k", "-bd", "-bso0", "--", "test.7z", "input.txt"])
     let first = f.url("test.7z.001")
     let injected = LibArchiveEngine(protectedDecoder: DamagedListing())
     await #expect(throws: ArchiveIssue.damaged) { _ = try await list(injected, first) }
@@ -307,24 +331,18 @@ private struct DamagedListing: ProtectedArchiveDecoder {
 
 @Test(arguments: ["\u{301}name", "\u{FE0F}File", "\u{301}a = b"])
 func protectedLeadingMark(name: String) throws {
-    let data = Data("Path = \(name)\r\nSize = 4\r\nEncrypted = +\r\n\r\n".utf8)
-    var expected: [String: Int64] = [name: 4]
+    let data = listingHeader(1) + listingRecord(name)
     let parser = ProtectedListingParser(format: .sevenZip)
-    let verifier = ProtectedListingParser(verifying: &expected)
     try data.withUnsafeBytes { raw in
-        for i in raw.indices {
-            let byte = UnsafeRawBufferPointer(rebasing: raw[i...i])
-            try parser.feed(byte)
-            try verifier.feed(byte)
-        }
+        for i in raw.indices { try parser.feed(UnsafeRawBufferPointer(rebasing: raw[i...i])) }
     }
     let result = try parser.finish()
     #expect(result.items.map { Data($0.name.utf8) } == [Data(name.utf8)])
-    _ = try verifier.finish()
+    #expect(result.items.first?.date == Date(timeIntervalSince1970: 0))
 }
 
 @Test func protectedInvalidFieldUTF8() {
-    for bytes in [Data("Path = ".utf8) + [0xff], Data([0xff]) + Data(" = value".utf8)] {
-        #expect(throws: ArchiveIssue.encoding) { try ProtectedCatalog.parse(bytes, format: .sevenZip) }
-    }
+    var bytes = listingHeader(1) + listingRecord("a")
+    bytes[bytes.count-1] = 0xff
+    #expect(throws: ArchiveIssue.encoding) { try ProtectedCatalog.parse(bytes, format: .sevenZip) }
 }

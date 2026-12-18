@@ -15,13 +15,12 @@ jobs:
       - run: Scripts/test.sh -c release
         env:
           LOOKZIP_EXPECT_ENGINE: ${{ matrix.engine }}
-      - name: Check native 7z allocations and file descriptors
+      - name: Build and verify a universal application with a single native helper
+        run: LOOKZIP_SIGNING=adhoc Scripts/build.sh
+      - name: Verify the shipped helper with pinned ZIP, 7z and RAR fixtures
         if: matrix.engine == 'pinned'
-        run: |
-          mkdir -p .build/native-check
-          LOOKZIP_SIGNING=adhoc Scripts/build-native-sevenzip.sh .build/native-check
+        run: LOOKZIP_NATIVE_7ZIP="$PWD/.build/LookZip.app/Contents/Helpers/LookZip7z" Scripts/test-native-sevenzip.sh --fixtures
       - run: bash Scripts/check-cancellation.sh
       - run: bash Scripts/check-catalog.sh
-      - run: LOOKZIP_SIGNING=adhoc Scripts/build.sh
       - run: python3 Scripts/samples.py 10000 1000000
       - run: bash -c 'source Scripts/env.sh; spm run -c release LookZipBench .build/catalog-*.zip'

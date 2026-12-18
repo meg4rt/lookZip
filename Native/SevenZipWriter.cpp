@@ -371,13 +371,23 @@ int verify(const Request &r, const char *path) {
 }
 }
 
+#include "SevenZipReader.inc"
+
 int main(int argc, char **argv) {
-    if (argc != 2) return BadRequest;
     try {
+        if (argc == 2 && (!strcmp(argv[1], "read-list") || !strcmp(argv[1], "read-extract")))
+            return readArchive(!strcmp(argv[1], "read-extract"));
+        if (argc == 3 && !strcmp(argv[1], "write")) {
+            Request request;
+            const int result = create(request, argv[2]);
+            return result ? result : verify(request, argv[2]);
+        }
+        if (argc != 2) return BadRequest;
         Request request;
         const int status = create(request, argv[1]);
         return status ? status : verify(request, argv[1]);
     } catch (Status status) { return status; }
+      catch (ReadStatus status) { return status; }
       catch (const std::bad_alloc &) { return ResourceLimit; }
       catch (...) { return OutputError; }
 }

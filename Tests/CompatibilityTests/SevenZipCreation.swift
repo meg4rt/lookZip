@@ -6,14 +6,14 @@ import Testing
 @testable import LookZip
 @testable import SevenZipSupport
 
-private let helper107 = ProcessInfo.processInfo.environment["LOOKZIP_TEST_7ZZ"]
+private let nativeHelper = ProcessInfo.processInfo.environment["LOOKZIP_NATIVE_7ZIP"]
 private func writer107() throws -> LibArchiveEngine {
-    let url = URL(fileURLWithPath: try #require(helper107))
+    let url = URL(fileURLWithPath: try #require(nativeHelper))
     let tool = SevenZipProcessRunner(executable: url, timeout: 20)
     return LibArchiveEngine(deflate64: tool, protectedDecoder: tool, sevenZipWriter: tool)
 }
 
-@Test(.enabled(if: helper107 != nil), arguments: [1, 6, 9])
+@Test(.enabled(if: nativeHelper != nil), arguments: [1, 6, 9])
 func createSevenZipRoundTrip(level: Int) async throws {
     let f = try Fixture()
     let engine = try writer107()
@@ -60,7 +60,7 @@ func createSevenZipRoundTrip(level: Int) async throws {
     #expect(try FileManager.default.contentsOfDirectory(atPath: f.root.path) == ["a.txt"])
 }
 
-@Test(.enabled(if: helper107 != nil)) func createSevenZipCancelAndMutation() async throws {
+@Test(.enabled(if: nativeHelper != nil)) func createSevenZipCancelAndMutation() async throws {
     let f = try Fixture()
     let engine = try writer107()
     let src = try f.make("a.txt", String(repeating: "L", count: 2_000_000))
@@ -112,7 +112,7 @@ func createSevenZipRoundTrip(level: Int) async throws {
     #expect(panel.nameFieldStringValue == "example.zip")
 }
 
-@Test(.enabled(if: helper107 != nil)) func createSevenZipEmptyAndNestedOutput() async throws {
+@Test(.enabled(if: nativeHelper != nil)) func createSevenZipEmptyAndNestedOutput() async throws {
     let f = try Fixture()
     let engine = try writer107()
     let input = try f.make("docs/nothing", "")
@@ -133,7 +133,7 @@ func createSevenZipRoundTrip(level: Int) async throws {
     #expect(try FileManager.default.contentsOfDirectory(atPath: f.url("docs").path).count == 3)
 }
 
-@Test(.enabled(if: helper107 != nil)) func createSevenZipCancelRunningChild() async throws {
+@Test(.enabled(if: nativeHelper != nil)) func createSevenZipCancelRunningChild() async throws {
     let f = try Fixture()
     let engine = try writer107()
     let input = f.url("random.bin")
@@ -165,7 +165,7 @@ func createSevenZipRoundTrip(level: Int) async throws {
     #expect(try FileManager.default.contentsOfDirectory(atPath: f.root.path) == ["random.bin"])
 }
 
-@Test(.enabled(if: helper107 != nil), arguments: [true, false])
+@Test(.enabled(if: nativeHelper != nil), arguments: [true, false])
 func createSevenZipVisibleNames(verify: Bool) async throws {
     let f = try Fixture()
     let engine = try writer107()
@@ -181,7 +181,8 @@ func createSevenZipVisibleNames(verify: Bool) async throws {
     #expect(items.count == 1 && items.first?.path == source.lastPathComponent)
     #expect(items.first?.isEncrypted == true)
     for wrong: String? in [nil, "incorrect"] {
-        await #expect(throws: ArchiveIssue.password) {
+        let expected: ArchiveIssue = wrong == nil ? .password : .passwordOrDamaged
+        await #expect(throws: expected) {
             _ = try await engine.extract(request: .init(.init(output), to: f.root, password: wrong))
         }
     }
@@ -220,7 +221,7 @@ private final class WriterEvents: @unchecked Sendable {
     func snapshot() -> ([ArchiveProgress], Bool) { lock.withLock { (events, staged) } }
 }
 
-@Test(.enabled(if: helper107 != nil)) func nativeWriterNoPlaintextAndProgress() async throws {
+@Test(.enabled(if: nativeHelper != nil)) func nativeWriterNoPlaintextAndProgress() async throws {
     let f = try Fixture()
     let engine = try writer107()
     let root = f.root
@@ -244,7 +245,7 @@ private final class WriterEvents: @unchecked Sendable {
     #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).count == 2)
 }
 
-@Test(.enabled(if: helper107 != nil)) func nativeWriterCancelVerification() async throws {
+@Test(.enabled(if: nativeHelper != nil)) func nativeWriterCancelVerification() async throws {
     let f = try Fixture()
     let engine = try writer107()
     let src = try f.make("sample.txt", String(repeating: "test", count: 400_000))
@@ -261,7 +262,7 @@ private final class WriterEvents: @unchecked Sendable {
     #expect(try FileManager.default.contentsOfDirectory(atPath: f.root.path) == ["sample.txt"])
 }
 
-@Test(.enabled(if: helper107 != nil)) func nativeWriterLargeManifest() async throws {
+@Test(.enabled(if: nativeHelper != nil)) func nativeWriterLargeManifest() async throws {
     let f = try Fixture()
     let engine = try writer107()
     let src = f.url("many")
@@ -291,11 +292,11 @@ private final class WriterEvents: @unchecked Sendable {
     #expect(throws: ArchiveIssue.protectedWriteLimit) { try budget.admit("x") }
 
     var bytes = ProtectedCatalogLimits.WriterBudget()
-    let path = String(repeating: "名", count: 200)
-    let cost = path.utf8.count + 320
-    let slots = (bytes.remaining - 321) / cost
+    let path = String(repeating: "名", count: 400)
+    let cost = path.utf8.count + 33
+    let slots = (bytes.remaining - 34) / cost
     for _ in 0..<slots { try bytes.admit(path) }
-    let exact = String(repeating: "x", count: bytes.remaining - 320)
+    let exact = String(repeating: "x", count: bytes.remaining - 33)
     #expect(throws: ArchiveIssue.protectedWriteLimit) { try bytes.admit(exact + "x") }
     try bytes.admit(exact)
     #expect(bytes.remaining == 0)
@@ -313,29 +314,7 @@ private final class WriterEvents: @unchecked Sendable {
     #expect(manifest.count == 0 && manifest.records.isEmpty)
 }
 
-@Test func protectedStreamingVerification() throws {
-    func verify(_ text: String) throws {
-        var expected: [String: Int64] = ["a": 8, "b": -1]
-        let parser = ProtectedListingParser(verifying: &expected)
-        #expect(expected.isEmpty)
-        try Data(text.utf8).withUnsafeBytes { try parser.feed($0) }
-        let result = try parser.finish()
-        #expect(result.items.isEmpty)
-    }
-    let file = "Path = a\nSize = 8\nEncrypted = +\n\n"
-    let folder = "Path = b\nSize = 0\nEncrypted = -\nFolder = +"
-    try verify(file + folder)
-    try verify(folder + "\n\n" + file)
-    for invalid in [file, file + file, file + file + folder,
-                    file + folder.replacingOccurrences(of: "Folder = +", with: "Folder = -"),
-                    file.replacingOccurrences(of: "8", with: "7") + folder,
-                    file.replacingOccurrences(of: "+", with: "-") + folder,
-                    file.replacingOccurrences(of: "Path = a", with: "Path = c") + folder] {
-        #expect(throws: ArchiveIssue.damaged) { try verify(invalid) }
-    }
-}
-
-@Test(.enabled(if: helper107 != nil && ProcessInfo.processInfo.environment["LOOKZIP_LONG_CATALOG"] == "1"))
+@Test(.enabled(if: nativeHelper != nil && ProcessInfo.processInfo.environment["LOOKZIP_LONG_CATALOG"] == "1"))
 func protectedLongCatalogRoundTrip() async throws {
     let f = try Fixture()
     let folder = f.url("dir")
@@ -347,7 +326,7 @@ func protectedLongCatalogRoundTrip() async throws {
             try Data().write(to: file)
         }
     }
-    let helper = SevenZipProcessRunner(executable: URL(fileURLWithPath: try #require(helper107)))
+    let helper = SevenZipProcessRunner(executable: URL(fileURLWithPath: try #require(nativeHelper)))
     let engine = LibArchiveEngine(protectedDecoder: helper, sevenZipWriter: helper)
     let password = UUID().uuidString
     let output = try await engine.create(request: .init(
@@ -364,7 +343,7 @@ func protectedLongCatalogRoundTrip() async throws {
     print("long catalog saved and reopened", count)
 }
 
-@Test(.enabled(if: helper107 != nil))
+@Test(.enabled(if: nativeHelper != nil))
 func encryptedLeadingMarkRoundTrip() async throws {
     let f = try Fixture()
     let engine = try writer107()
@@ -388,7 +367,7 @@ func encryptedLeadingMarkRoundTrip() async throws {
     try await checkUnicodeFolderSelection(engine: LibArchiveEngine(), format: .zip)
 }
 
-@Test(.enabled(if: helper107 != nil)) func unicodeFolderSelectionEncrypted7z() async throws {
+@Test(.enabled(if: nativeHelper != nil)) func unicodeFolderSelectionEncrypted7z() async throws {
     try await checkUnicodeFolderSelection(engine: writer107(), format: .sevenZip)
 }
 

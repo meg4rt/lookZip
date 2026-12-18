@@ -70,7 +70,7 @@ func readLookZipWithOtherTools(method: ZIPEncryption) async throws {
         try f.run("/usr/bin/unzip", ["-qq", "-P", "LookZip-test", output.path, "-d", "unzip"])
         #expect(try Data(contentsOf: f.url("unzip/sample.txt")) == bytes)
     }
-    if let helper = ProcessInfo.processInfo.environment["LOOKZIP_TEST_7ZZ"] {
+    if let helper = ProcessInfo.processInfo.environment["LOOKZIP_EXTERNAL_7ZIP_CLI"] {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: helper)
         proc.currentDirectoryURL = f.root

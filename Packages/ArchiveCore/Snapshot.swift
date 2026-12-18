@@ -33,6 +33,7 @@ public struct ArchiveSnapshot: Equatable, Sendable, Codable {
     }
 
     var isMultipart: Bool { volumes != nil }
+    public var volumeNames: [String] { volumes.map { Array($0.keys).sorted() } ?? [] }
 
     var packedBytes: Int64 {
         get throws {
@@ -44,7 +45,7 @@ public struct ArchiveSnapshot: Equatable, Sendable, Codable {
         }
     }
 
-    static func archive(_ url: URL) throws -> Self {
+    public static func archive(_ url: URL) throws -> Self {
         var result = try read(url)
         let name = url.lastPathComponent
         let lower = name.lowercased()

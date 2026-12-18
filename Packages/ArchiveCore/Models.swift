@@ -7,10 +7,15 @@ public func tr(_ zh: String, _ en: String) -> String {
 public enum ArchiveIssue: Error, LocalizedError, Equatable {
     case protectedWriteLimit, manifestLimit, nothingToEncrypt, damaged, password, unsupported, unsafe, capacity, excessive, changed, encoding, index, empty, output,
         invalidSelection, helperUnavailable, helperTimeout, helperFailure, helperLimit, invalidPassphrase, encryptedDirectory, ambiguousMember, missingVolume, openFirstVolume
+    case passwordOrDamaged, fileLimit
     public var errorDescription: String? {
         switch self {
         case .damaged: tr("压缩包损坏、不完整或校验失败。", "The archive is incomplete or failed verification.")
         case .password: tr("请输入正确的压缩包密码。", "Enter the correct archive password.")
+        case .passwordOrDamaged:
+            tr("加密内容校验失败。密码可能不正确，或压缩包已损坏。", "Encrypted content failed verification. The password may be incorrect or the archive may be damaged.")
+        case .fileLimit:
+            tr("同时打开的文件过多。请关闭其他任务后重试，或减少分卷数量。", "Too many files are open. Close other tasks and try again, or use an archive with fewer volumes.")
         case .encryptedDirectory: tr("目录已加密，请使用支持此格式的 LookZip 主应用打开。", "Encrypted directory. Open in LookZip with a compatible helper.")
         case .ambiguousMember: tr("此压缩包的条目无法按名称唯一识别。", "Archive members cannot be identified uniquely by name.")
         case .openFirstVolume: tr("请从第一个分卷打开压缩包。", "Open the first archive volume.")

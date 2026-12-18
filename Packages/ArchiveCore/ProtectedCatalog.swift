@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 
 public enum ProtectedFormat: String, Sendable {
+    case zip
     case sevenZip = "7z"
     case rar, rar5
     case splitSevenZip = "*:r"
@@ -26,15 +27,14 @@ public enum ProtectedCatalogLimits {
         format == .sevenZip ? 64 << 20 : 32 << 20
     }
 
-    // Pinned 7zz -slt prints the UTF-8 path once. Reserve space for the prompt,
-    // field names, dates, sizes, CRC, block number and LZMA2/AES method text.
+    // LZL2 consists of an 8-byte header and a 33-byte record prefix per name.
     struct WriterBudget {
-        private(set) var remaining = listingBytes(for: .sevenZip) - 64
+        private(set) var remaining = listingBytes(for: .sevenZip) - 8
         private(set) var count = 0
 
         mutating func admit(_ path: String) throws {
             guard !path.utf8.contains(10), !path.utf8.contains(13) else { throw ArchiveIssue.ambiguousMember }
-            let estimate = path.utf8.count + 320
+            let estimate = path.utf8.count + 33
             guard count < entries, estimate <= remaining else { throw ArchiveIssue.protectedWriteLimit }
             remaining -= estimate
             count += 1
@@ -46,7 +46,7 @@ public protocol ProtectedArchiveDecoder: Sendable {
     func readDirectory(_ url: URL, format: ProtectedFormat, password: String?,
                        receive: (UnsafeRawBufferPointer) throws -> Void) throws
     func extractMembers(
-        _ names: [String], from url: URL, format: ProtectedFormat, password: String?,
+        _ ids: [UInt64], from url: URL, format: ProtectedFormat, password: String?,
         size: Int64, write: (UnsafeRawBufferPointer) throws -> Void) throws
 }
 
@@ -124,7 +124,7 @@ struct ProtectedCatalog {
         }
 
         try decoder.extractMembers(
-            targets.map { $0.0.name }, from: source, format: format,
+            targets.map { $0.0.id }, from: source, format: format,
             password: password, size: total
         ) { chunk in
             var pos = 0

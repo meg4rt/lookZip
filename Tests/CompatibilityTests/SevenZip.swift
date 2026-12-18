@@ -52,11 +52,12 @@ private func runner(_ path: String, seconds: Double = 5) -> SevenZipProcessRunne
     #expect(data == Data(repeating: 122, count: 524288))
 }
 
-private let binary = ProcessInfo.processInfo.environment["LOOKZIP_TEST_7ZZ"]
+private let native = ProcessInfo.processInfo.environment["LOOKZIP_NATIVE_7ZIP"]
+private let externalCLI = ProcessInfo.processInfo.environment["LOOKZIP_EXTERNAL_7ZIP_CLI"]
 
-@Test(.enabled(if: binary != nil)) func sevenZipDeflate64Selection() async throws {
+@Test(.enabled(if: externalCLI != nil && native != nil)) func sevenZipDeflate64Selection() async throws {
     let f = try Fixture()
-    let exe = try #require(binary)
+    let exe = try #require(externalCLI)
     let name = "中文 [v1] *.txt"
     let input = try f.make(name, String(repeating: "abc123456", count: 65536))
     try f.make("中文 [v1] other.txt", "do not include")
@@ -74,7 +75,7 @@ private let binary = ProcessInfo.processInfo.environment["LOOKZIP_TEST_7ZZ"]
     let selected = try #require(try await f.entries(zip).first { $0.name == name })
     let request = ExtractionRequest(.init(zip), to: f.root, ids: [selected.id])
     await #expect(throws: ArchiveIssue.helperUnavailable) { _ = try await f.engine.extract(request: request) }
-    let engine = LibArchiveEngine(deflate64: runner(exe))
+    let engine = LibArchiveEngine(deflate64: runner(try #require(native)))
     let cancelled = Task {
         try await engine.extract(request: request) { p in
             if p.bytes > 0 { withUnsafeCurrentTask { $0?.cancel() } }
@@ -100,10 +101,10 @@ private let binary = ProcessInfo.processInfo.environment["LOOKZIP_TEST_7ZZ"]
     #expect(try FileManager.default.contentsOfDirectory(atPath: f.root.path).allSatisfy { !$0.hasPrefix(".lookzip-") })
 }
 
-@Test(.enabled(if: binary != nil)) func sevenZipEncryptedHeaders() throws {
+@Test(.enabled(if: externalCLI != nil && native != nil)) func sevenZipEncryptedHeaders() async throws {
     let f = try Fixture()
-    let exe = try #require(binary)
-    let helper = runner(exe)
+    let exe = try #require(externalCLI)
+    let helper = runner(try #require(native))
     let password = UUID().uuidString
     let source = try f.make("a.txt", "中文 UTF-8")
     let zip = f.url("locked.7z")
@@ -118,14 +119,17 @@ private let binary = ProcessInfo.processInfo.environment["LOOKZIP_TEST_7ZZ"]
     try proc.run()
     proc.waitUntilExit()
     try #require(proc.terminationStatus == 0)
-    #expect(throws: ArchiveIssue.password) { _ = try helper.listing(archive: zip, format: "7z", password: "wrong") }
-    let listing = try helper.listing(archive: zip, format: "7z", password: password)
-    #expect(String(decoding: listing, as: UTF8.self).contains("Path = a.txt"))
-    var data = Data()
-    try helper.stream(archive: zip, member: "a.txt", format: "7z", password: password, maximum: 100) {
-        data.append(contentsOf: $0)
+    #expect(throws: ArchiveIssue.password) {
+        try helper.readDirectory(zip, format: .sevenZip, password: "wrong") { _ in }
     }
-    #expect(try data == Data(contentsOf: source))
+    let engine = LibArchiveEngine(protectedDecoder: helper)
+    var entries = [ArchiveEntry]()
+    for try await event in engine.scan(request: .init(zip, directoryPassword: password)) {
+        if case .batch(let batch) = event { entries += batch }
+    }
+    let entry = try #require(entries.first)
+    let result = try await engine.extract(request: .init(.init(zip), to: f.root, ids: [entry.id], password: password))
+    #expect(try Data(contentsOf: result.url.appendingPathComponent("a.txt")) == Data(contentsOf: source))
 }
 
 @Test func sevenZipErrorCleanupAndChildExit() throws {
@@ -156,10 +160,10 @@ private final class BatchCounter: Deflate64Decoder, @unchecked Sendable {
     }
 }
 
-@Test(.enabled(if: binary != nil)) func sevenZipByOrdinalAndSpecialNames() async throws {
+@Test(.enabled(if: externalCLI != nil && native != nil)) func sevenZipByOrdinalAndSpecialNames() async throws {
     let f = try Fixture()
-    let exe = try #require(binary)
-    let counter = BatchCounter(exe)
+    let exe = try #require(externalCLI)
+    let counter = BatchCounter(try #require(native))
     let engine = LibArchiveEngine(deflate64: counter)
     let inputs = ["item0.txt", "item1.txt", "item2.txt"]
     let values = (0..<3).map { String(repeating: "unique-\($0)", count: 9000+$0) }
@@ -191,13 +195,13 @@ private final class BatchCounter: Deflate64Decoder, @unchecked Sendable {
     }
 }
 
-@Test(.enabled(if: binary != nil)) func sevenZipBatchBoundaries() async throws {
+@Test(.enabled(if: externalCLI != nil && native != nil)) func sevenZipBatchBoundaries() async throws {
     let f = try Fixture()
-    let exe = try #require(binary)
+    let exe = try #require(externalCLI)
     let names = (0..<513).map { "batch-\($0).txt" }
     for (i,name) in names.enumerated() { try f.make(name, String(repeating: "number-\(i)",count: 40)) }
     try f.run(exe, ["a","-bd","-bso0","-tzip","-mm=Deflate64","-mmt=1","--","many.zip"] + names)
-    let counter = BatchCounter(exe)
+    let counter = BatchCounter(try #require(native))
     let engine = LibArchiveEngine(deflate64: counter)
     let output = try await engine.extract(request: .init(.init(f.url("many.zip")), to: f.root)).url
     #expect(counter.count == 2)
@@ -210,10 +214,10 @@ private final class BatchCounter: Deflate64Decoder, @unchecked Sendable {
 @Test(.enabled(if: ProcessInfo.processInfo.environment["LOOKZIP_HELPER_RESOURCES"] == "1"))
 func isolatedHelperResourceAudit() async throws {
     let f = try Fixture()
-    let exe = try #require(binary)
+    let exe = try #require(externalCLI)
     try f.make("a.txt", String(repeating: "repeatable-data-", count: 18000))
     try f.run(exe, ["a","-bd","-bso0","-tzip","-mm=Deflate64","--","sample.zip","a.txt"])
-    let engine = LibArchiveEngine(deflate64: runner(exe))
+    let engine = LibArchiveEngine(deflate64: runner(try #require(native)))
     let request = ExtractionRequest(.init(f.url("sample.zip")), to: f.root)
     var start: ResourceSample?
     for i in 1...100 {
@@ -247,10 +251,9 @@ func isolatedHelperResourceAudit() async throws {
 @Test(.enabled(if: ProcessInfo.processInfo.environment["LOOKZIP_BATCH_SAMPLE"] != nil))
 func timedHelperCollection() async throws {
     let f = try Fixture()
-    let exe = try #require(binary)
     let path = try #require(ProcessInfo.processInfo.environment["LOOKZIP_BATCH_SAMPLE"])
     let url = URL(fileURLWithPath: path)
-    let counter = BatchCounter(exe)
+    let counter = BatchCounter(try #require(native))
     let engine = LibArchiveEngine(deflate64: counter)
     for i in 0...3 {
         let start = ProcessInfo.processInfo.systemUptime

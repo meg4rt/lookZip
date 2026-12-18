@@ -220,18 +220,22 @@ import UniformTypeIdentifiers
             }
         }
     }
-    func askPassword(opening: Bool = false, retry: Bool = false) -> String? {
+    func askPassword(opening: Bool = false, retry: Bool = false, uncertain: Bool = false) -> String? {
         let alert = NSAlert()
         alert.messageText = retry ? tr("密码不正确，请重试", "Incorrect password. Try again.")
             : tr("输入压缩包密码", "Enter archive password")
-        if opening {
+        if uncertain {
+            alert.messageText = tr("无法验证加密内容", "Couldn’t verify encrypted content")
+            alert.informativeText = ArchiveIssue.passwordOrDamaged.localizedDescription
+        } else if opening {
             alert.informativeText = tr("此压缩包的目录已加密。解压时需要再次输入密码。",
                                        "The directory is encrypted. You will be asked again when extracting.")
         }
         let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
         alert.accessoryView = field
         alert.window.initialFirstResponder = field
-        alert.addButton(withTitle: opening ? tr("打开", "Open") : tr("解压", "Extract"))
+        let action = opening ? tr("打开", "Open") : tr("解压", "Extract")
+        alert.addButton(withTitle: uncertain ? tr("用新密码重试", "Retry with New Password") : action)
         alert.addButton(withTitle: tr("取消", "Cancel"))
         return alert.runModal() == .alertFirstButtonReturn ? field.stringValue : nil
     }
@@ -256,8 +260,13 @@ import UniformTypeIdentifiers
                         request: .init(
                             request, to: folder, ids: ids, folders: folders, password: password,
                             allowLarge: large), progress: callback)
-                } catch ArchiveIssue.password {
-                    guard !Task.isCancelled, let value = self.askPassword(retry: password != nil), !value.isEmpty else { throw CancellationError() }
+                } catch let issue as ArchiveIssue where issue == .password || issue == .passwordOrDamaged {
+                    let uncertain = issue == .passwordOrDamaged
+                    guard !Task.isCancelled,
+                          let value = self.askPassword(retry: password != nil, uncertain: uncertain),
+                          !Task.isCancelled, !value.isEmpty else { throw CancellationError() }
+                    // Retrying with identical bytes cannot resolve a failed integrity check.
+                    if uncertain, let password, password.utf8.elementsEqual(value.utf8) { throw issue }
                     password = value
                 } catch ArchiveIssue.excessive {
                     let a = NSAlert()

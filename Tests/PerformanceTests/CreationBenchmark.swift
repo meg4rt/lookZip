@@ -30,7 +30,7 @@ private func digest(_ url: URL) throws -> SHA256.Digest {
 @Test(.enabled(if: benchmarkMode != nil)) func creationBenchmark() async throws {
     let mode = try #require(benchmarkMode)
     try #require(["zip", "7z", "encrypted"].contains(mode))
-    let helper = try #require(ProcessInfo.processInfo.environment["LOOKZIP_TEST_7ZZ"])
+    let helper = try #require(ProcessInfo.processInfo.environment["LOOKZIP_NATIVE_7ZIP"])
     let tool = SevenZipProcessRunner(executable: URL(fileURLWithPath: helper))
     let engine = LibArchiveEngine(deflate64: tool, protectedDecoder: tool, sevenZipWriter: tool)
     let f = try Fixture()

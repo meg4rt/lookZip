@@ -1,142 +1,63 @@
 import Foundation
 
-/// Parse complete lines directly from stdout. Only the final partial line crosses a read.
+/// LZL2 is little endian. Keep only an incomplete record between pipe reads.
 final class ProtectedListingParser {
     private let format: ProtectedFormat
-    private var count = 0
-    private var expected: [String: Int64]?
-
-    init(format: ProtectedFormat) {
-        self.format = format
-    }
-
-    // Consume the caller's dictionary without triggering copy-on-write. Each
-    // successful lookup removes one entry, so duplicates and omissions both fail.
-    convenience init(verifying input: inout [String: Int64]) {
-        self.init(format: .sevenZip)
-        expected = input
-        input = [:]
-    }
-
+    private var expected: Int?
     private var pending = Data()
     private var total = 0
-    private var items: [ProtectedCatalog.Item] = []
-    private var names = Set<String>()
-    private var fields = [String: String]()
-    private var sawPrompt = false
-    private let timestamp: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return formatter
-    }()
-    private var lastDate: (String, Date?)?
+    private var items = [ProtectedCatalog.Item]()
+
+    init(format: ProtectedFormat) { self.format = format }
 
     func feed(_ chunk: UnsafeRawBufferPointer) throws {
-        guard chunk.count <= ProtectedCatalogLimits.listingBytes(for: format) - total else { throw ArchiveIssue.helperLimit }
-        total += chunk.count
-        var start = 0
-        while start < chunk.count {
-            try Task.checkCancellation()
-            let end = chunk[start...].firstIndex(of: 10) ?? chunk.count
-            let part = chunk[start..<end]
-            guard part.count <= (128 << 10) - pending.count else { throw ArchiveIssue.helperLimit }
-            if end == chunk.count {
-                pending.append(contentsOf: part)
-                return
-            }
-            if pending.isEmpty {
-                try line(part)
-            } else {
-                pending.append(contentsOf: part)
-                try line(pending)
-                pending.removeAll(keepingCapacity: true)
-            }
-            start = end + 1
+        guard chunk.count <= ProtectedCatalogLimits.listingBytes(for: format) - total else {
+            throw ArchiveIssue.helperLimit
         }
+        total += chunk.count
+        pending.append(contentsOf: chunk)
+        var offset = 0
+        try pending.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            func read<T: FixedWidthInteger>(_ delta: Int, _: T.Type) -> T {
+                T(littleEndian: bytes.loadUnaligned(fromByteOffset: offset + delta, as: T.self))
+            }
+            if expected == nil {
+                guard bytes.count >= 8 else { return }
+                guard read(0, UInt32.self) == 0x324c5a4c else { throw ArchiveIssue.damaged }
+                let count = Int(read(4, UInt32.self))
+                guard count <= ProtectedCatalogLimits.entries else { throw ArchiveIssue.helperLimit }
+                expected = count
+                offset = 8
+            }
+            while bytes.count - offset >= 33 {
+                try Task.checkCancellation()
+                guard let expected, items.count < expected else { throw ArchiveIssue.damaged }
+                let length = Int(read(0, UInt32.self))
+                guard (1...65535).contains(length) else { throw ArchiveIssue.damaged }
+                guard bytes.count - offset >= 33 + length else { break }
+                let flags = bytes[offset + 4]
+                guard flags < 16, flags & 3 != 3 else { throw ArchiveIssue.damaged }
+                let type: ArchiveEntryType = flags & 3 == 2 ? .other : flags & 3 == 1 ? .folder : .file
+                let size = read(5, Int64.self), packed = read(13, Int64.self)
+                guard size >= 0, packed >= -1, type != .folder || size == 0 else { throw ArchiveIssue.damaged }
+                let ticks = read(21, UInt64.self)
+                let date = ticks == 0 ? nil : Date(timeIntervalSince1970: Double(ticks) / 10_000_000 - 11_644_473_600)
+                let end = offset + 33 + length
+                guard let path = String(bytes: bytes[(offset+33)..<end], encoding: .utf8) else {
+                    throw ArchiveIssue.encoding
+                }
+                guard try checkedPath(path) == path else { throw ArchiveIssue.unsafe }
+                items.append(.init(id: UInt64(items.count + 1), name: path, type: type, size: size,
+                    packed: packed < 0 ? nil : packed, date: date, encrypted: flags & 4 != 0,
+                    crc: flags & 8 != 0 ? read(29, UInt32.self) : nil))
+                offset = end
+            }
+        }
+        if offset > 0 { pending.removeFirst(offset) }
     }
 
     func finish() throws -> ProtectedCatalog {
-        if !pending.isEmpty { try line(pending) }
-        try finishItem()
-        if let expected, !expected.isEmpty { throw ArchiveIssue.damaged }
+        guard pending.isEmpty, expected == items.count else { throw ArchiveIssue.damaged }
         return ProtectedCatalog(format: format, items: items)
-    }
-
-    private func line<B: RandomAccessCollection>(_ bytes: B) throws where B.Element == UInt8 {
-        let line = bytes.dropLast(bytes.last == 13 ? 1 : 0)
-        if line.isEmpty {
-            try finishItem()
-            return
-        }
-        if count == 0 && fields.isEmpty && !sawPrompt && line.elementsEqual("Enter password:".utf8) {
-            sawPrompt = true
-            return
-        }
-        // A leading combining mark can form a grapheme with the separator's last space.
-        // Field keys never contain '='. Leave all subsequent '=' bytes in the value.
-        guard let equals = line.firstIndex(of: 0x3d), equals != line.startIndex else {
-            throw ArchiveIssue.damaged
-        }
-        let left = line.index(before: equals)
-        let right = line.index(after: equals)
-        guard right != line.endIndex, line[left] == 0x20, line[right] == 0x20 else {
-            throw ArchiveIssue.damaged
-        }
-        guard let key = String(bytes: line[..<left], encoding: .utf8),
-              let value = String(bytes: line[line.index(after: right)...], encoding: .utf8)
-        else { throw ArchiveIssue.encoding }
-        guard fields.isEmpty ? key == "Path" : key != "Path", fields[key] == nil else {
-            throw ArchiveIssue.ambiguousMember
-        }
-        guard fields.count < 128 else { throw ArchiveIssue.helperLimit }
-        fields[key] = value
-    }
-
-    private func finishItem() throws {
-        guard !fields.isEmpty else { return }
-        defer { fields.removeAll(keepingCapacity: true) }
-        guard count < ProtectedCatalogLimits.entries else { throw ArchiveIssue.helperLimit }
-        guard let name = fields["Path"], let sizeText = fields["Size"],
-            let size = Int64(sizeText), size >= 0, let flag = fields["Encrypted"],
-            flag == "+" || flag == "-"
-        else { throw ArchiveIssue.damaged }
-        let path = try checkedPath(name)
-        guard !path.isEmpty, name == path, !name.contains("\r") else { throw ArchiveIssue.unsafe }
-        let attrs = fields["Attributes"] ?? ""
-        let special =
-            ["Symbolic Link", "Hard Link", "Copy Link"].contains { !(fields[$0] ?? "").isEmpty }
-            || fields["Alternate Stream"] == "+"
-            || attrs.split(separator: " ").contains {
-                $0.count >= 10 && !"d-".contains($0.first ?? "-")
-            }
-        let folder =
-            fields["Folder"] == "+" || attrs.hasPrefix("D")
-            || attrs.split(separator: " ").contains { $0.count >= 10 && $0.first == "d" }
-        let crcText = fields["CRC"] ?? ""
-        let crc = UInt32(crcText, radix: 16)
-        guard crcText.isEmpty || (crc != nil && crcText.count == 8) else { throw ArchiveIssue.damaged }
-        count += 1
-        if expected != nil {
-            guard !special, !folder || size == 0,
-                  expected?.removeValue(forKey: name) == (folder ? -1 : size),
-                  size == 0 || flag == "+" else { throw ArchiveIssue.damaged }
-            return
-        }
-        guard names.insert(name).inserted else { throw ArchiveIssue.ambiguousMember }
-        var date: Date?
-        if let modified = fields["Modified"], !modified.isEmpty {
-            let value = String(modified.prefix(19))
-            if lastDate?.0 != value {
-                lastDate = (value, autoreleasepool { timestamp.date(from: value) })
-            }
-            date = lastDate?.1
-        }
-        items.append(
-            .init(
-                id: UInt64(count), name: name,
-                type: special ? .other : (folder ? .folder : .file), size: size,
-                packed: fields["Packed Size"].flatMap { Int64($0) }, date: date,
-                encrypted: flag == "+", crc: crc))
     }
 }

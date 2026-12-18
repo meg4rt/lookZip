@@ -8,9 +8,9 @@ public struct SevenZipProcessRunner: Deflate64Decoder, ProtectedArchiveDecoder, 
     private let timeout: TimeInterval
 
     public static func bundled() -> Self? {
-        guard Bundle.main.object(forInfoDictionaryKey: "LookZipExperimental7zz") as? Bool == true
+        guard Bundle.main.object(forInfoDictionaryKey: "LookZipNative7Zip") as? Bool == true
         else { return nil }
-        let binary = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/7zz")
+        let binary = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/LookZip7z")
         guard FileManager.default.isExecutableFile(atPath: binary.path),
               (try? binary.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false
         else { return nil }
@@ -22,79 +22,77 @@ public struct SevenZipProcessRunner: Deflate64Decoder, ProtectedArchiveDecoder, 
         self.timeout = timeout
     }
 
-    public var canWriteSevenZip: Bool {
-        let writer = executable.deletingLastPathComponent().appendingPathComponent("LookZip7z")
-        return FileManager.default.isExecutableFile(atPath: writer.path)
-            && (try? writer.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false
-    }
+    public var canWriteSevenZip: Bool { FileManager.default.isExecutableFile(atPath: executable.path) }
 
     public func decodeBatch(archive: URL, password: String?, size: Int64,
                             write: (UnsafeRawBufferPointer) throws -> Void) throws {
-        // Only ArchiveCore's selected records, in the same order as their local headers.
-        try run(["x", "-tzip", "-so", "-bd", "-mmt=1", "--", archive.path],
-                password: password, maximum: size, write: write)
-    }
-
-    func stream(archive: URL, member: String, format: String, password: String?, maximum: Int64,
-                write: (UnsafeRawBufferPointer) throws -> Void) throws {
-        guard !member.isEmpty, !member.utf8.contains(0), maximum >= 0
-        else { throw ArchiveIssue.unsupported }
-        try run(["x", "-t" + format, "-so", "-bd", "-spd", "-ssc", "-mmt=1", "--", archive.path, member],
-                password: password, maximum: maximum, write: write)
+        // The synthetic ZIP contains exactly the already selected records.
+        try read(archive, format: .zip, password: password, ids: [], size: size, receive: write)
     }
 
     public func readDirectory(_ url: URL, format: ProtectedFormat, password: String?,
                               receive: (UnsafeRawBufferPointer) throws -> Void) throws {
-        var prefix = Data()
-        let prompt = Data("\nEnter password:".utf8)
-        do {
-            try run(["l", "-t" + format.rawValue, "-slt", "-ba", "-bd", "-sccUTF-8", "--", url.path],
-                    password: password, maximum: Int64(ProtectedCatalogLimits.listingBytes(for: format))) { bytes in
-                if password == nil && prefix.count < prompt.count {
-                    prefix.append(contentsOf: bytes.prefix(prompt.count - prefix.count))
+        try read(url, format: format, password: password, ids: nil, size: nil, receive: receive)
+    }
+
+    public func extractMembers(_ ids: [UInt64], from url: URL, format: ProtectedFormat,
+                               password: String?, size: Int64,
+                               write: (UnsafeRawBufferPointer) throws -> Void) throws {
+        guard !ids.isEmpty else { throw ArchiveIssue.invalidSelection }
+        try read(url, format: format, password: password, ids: ids, size: size, receive: write)
+    }
+
+    // LZR1. An absent selection lists metadata. Only the generated ZIP batch can request all.
+    private func read(_ url: URL, format: ProtectedFormat, password: String?, ids: [UInt64]?,
+                      size: Int64?, receive: (UnsafeRawBufferPointer) throws -> Void) throws {
+        if let password { try CompressionRequest.validatePassword(password) }
+        let volumes = try ArchiveSnapshot.archive(url).volumeNames
+        guard volumes.count <= 256 else { throw ArchiveIssue.helperLimit }
+        let code: UInt32 = switch format {
+        case .zip: 1
+        case .rar: 3
+        case .sevenZip: 7
+        case .rar5: 0xcc
+        case .splitSevenZip: 0xea
+        }
+        var request = Data()
+        defer { request.resetBytes(in: 0..<request.count) }
+        func put(_ n: UInt32) {
+            withUnsafeBytes(of: n.littleEndian) { request.append(contentsOf: $0) }
+        }
+        func field(_ value: String, limit: Int) throws {
+            guard value.utf8.count <= limit else { throw ArchiveIssue.helperLimit }
+            put(UInt32(value.utf8.count))
+            request.append(contentsOf: value.utf8)
+        }
+        put(0x31525a4c)
+        put(code)
+        try field(url.path, limit: 65535)
+        try field(password ?? "", limit: 511)
+        put(UInt32(volumes.count))
+        for name in volumes { try field(name, limit: 1023) }
+        if let ids {
+            guard ids.count <= ProtectedCatalogLimits.entries, (size ?? -1) >= 0 else {
+                throw ArchiveIssue.invalidSelection
+            }
+            put(ids.isEmpty ? .max : UInt32(ids.count))
+            var previous: UInt64 = 0
+            for id in ids {
+                guard id > previous, id <= UInt64(ProtectedCatalogLimits.entries) else {
+                    throw ArchiveIssue.invalidSelection
                 }
-                try receive(bytes)
+                put(UInt32(id - 1))
+                previous = id
             }
-        } catch ArchiveIssue.helperFailure where password == nil && prefix == prompt {
-            throw ArchiveIssue.password
-        } catch ArchiveIssue.damaged where format == .rar || format == .rar5 {
-            if try reportsMissingVolume(url, format: format.rawValue, password: password) {
-                throw ArchiveIssue.missingVolume
-            }
-            throw ArchiveIssue.damaged
+        } else { put(0) }
+        var delivered: Int64 = 0
+        let maximum = size ?? Int64(ProtectedCatalogLimits.listingBytes(for: format))
+        try run([ids == nil ? "read-list" : "read-extract"], password: nil, maximum: maximum,
+                request: [request]) { chunk in
+            delivered += Int64(chunk.count)
+            try receive(chunk)
         }
-    }
-
-    public func extractMembers(_ names: [String], from url: URL, format: ProtectedFormat,
-                              password: String?, size: Int64,
-                              write: (UnsafeRawBufferPointer) throws -> Void) throws {
-        guard !names.isEmpty, names.allSatisfy({ !$0.isEmpty && !$0.utf8.contains(0) }) else {
-            throw ArchiveIssue.ambiguousMember
-        }
-        try run(["x", "-t" + format.rawValue, "-so", "-bd", "-spd", "-ssc", "-mmt=1", "--", url.path] + names,
-                password: password, maximum: size, write: write)
-    }
-
-    func listing(archive: URL, format: String, password: String?) throws -> Data {
-        guard let kind = ProtectedFormat(rawValue: format) else { throw ArchiveIssue.unsupported }
-        var bytes = Data()
-        try readDirectory(archive, format: kind, password: password) { bytes.append(contentsOf: $0) }
-        return bytes
-    }
-
-    private func reportsMissingVolume(_ url: URL, format: String, password: String?) throws -> Bool {
-        var header = Data()
-        do {
-            try run(["l", "-t" + format, "-slt", "-bd", "-bso2", "-sccUTF-8", "--", url.path],
-                    password: password, maximum: 64 << 10) { header.append(contentsOf: $0) }
-        } catch is CancellationError { throw CancellationError() }
-        catch ArchiveIssue.missingVolume { return true }
-        catch ArchiveIssue.damaged {}
-        catch ArchiveIssue.helperLimit {}
-        catch { return false }
-        let text = String(decoding: header, as: UTF8.self)
-        return text.components(separatedBy: "\n----------\n")[0].split(separator: "\n")
-            .contains { $0.hasPrefix("ERROR = Missing volume : ") }
+        if let size, delivered != size { throw ArchiveIssue.damaged }
     }
 
     public func createArchive(_ manifest: SevenZipManifest, to output: URL, level: Int, password: String?,
@@ -119,7 +117,8 @@ public struct SevenZipProcessRunner: Deflate64Decoder, ProtectedArchiveDecoder, 
         var pending = Data()
         var phase: SevenZipPhase?
         var last: Int64 = -1
-        try run([output.path], password: nil, maximum: 128 << 10, request: [header, manifest.records]) { chunk in
+        try run(["write", output.path], password: nil, maximum: 128 << 10,
+                request: [header, manifest.records]) { chunk in
             for byte in chunk {
                 guard byte == 10 else {
                     guard pending.count < 20 else { throw ArchiveIssue.helperFailure }
@@ -156,7 +155,7 @@ public struct SevenZipProcessRunner: Deflate64Decoder, ProtectedArchiveDecoder, 
              request: [Data]? = nil,
              write: (UnsafeRawBufferPointer) throws -> Void) throws {
         try Task.checkCancellation()
-        let binary = request == nil ? executable : executable.deletingLastPathComponent().appendingPathComponent("LookZip7z")
+        let binary = executable
         guard FileManager.default.isExecutableFile(atPath: binary.path),
               request == nil || (try? binary.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false else {
             throw ArchiveIssue.helperUnavailable
@@ -195,7 +194,7 @@ public struct SevenZipProcessRunner: Deflate64Decoder, ProtectedArchiveDecoder, 
                 throw ArchiveIssue.helperFailure
             }
         }
-        let budget = request == nil ? timeout : max(timeout, 3600)
+        let budget = arguments.first == "write" ? max(timeout, 3600) : timeout
         let deadline = ProcessInfo.processInfo.systemUptime + budget
         do { try child.run() } catch { throw ArchiveIssue.helperUnavailable }
         defer {
@@ -210,7 +209,6 @@ public struct SevenZipProcessRunner: Deflate64Decoder, ProtectedArchiveDecoder, 
             child.waitUntilExit()
         }
         if let socket, let request { try socket.transmit(request, deadline: deadline) }
-        var errorText = Data()
         var delivered: Int64 = 0
         var buffer = [UInt8](repeating: 0, count: 64 << 10)
         while streams.contains(where: { $0.fd >= 0 }) || child.isRunning {
@@ -224,9 +222,7 @@ public struct SevenZipProcessRunner: Deflate64Decoder, ProtectedArchiveDecoder, 
                 if n < 0 && (errno == EINTR || errno == EAGAIN) { continue }
                 guard n >= 0 else { throw ArchiveIssue.helperFailure }
                 if n == 0 { streams[i].fd = -1; continue }
-                if i == 1 {
-                    errorText.append(contentsOf: buffer.prefix(min(n, 16384 - errorText.count)))
-                } else {
+                if i == 0 {
                     guard n <= maximum - delivered else { throw ArchiveIssue.helperLimit }
                     delivered += Int64(n)
                     try buffer.withUnsafeBytes { try write(UnsafeRawBufferPointer(rebasing: $0[..<n])) }
@@ -236,27 +232,20 @@ public struct SevenZipProcessRunner: Deflate64Decoder, ProtectedArchiveDecoder, 
         try Task.checkCancellation()
         guard child.terminationReason == .exit else { throw ArchiveIssue.helperFailure }
         guard child.terminationStatus != 0 else { return }
-        let reason = String(decoding: errorText, as: UTF8.self).lowercased()
-        if reason.contains("wrong password") || reason.contains("password is incorrect") {
-            throw ArchiveIssue.password
+        switch child.terminationStatus {
+        case 10: throw ArchiveIssue.invalidSelection
+        case 11: throw ArchiveIssue.changed
+        case 12: throw ArchiveIssue.capacity
+        case 13: throw ArchiveIssue.output
+        case 14: throw ArchiveIssue.damaged
+        case 15: throw ArchiveIssue.helperLimit
+        case 16: throw ArchiveIssue.password
+        case 17: throw ArchiveIssue.missingVolume
+        case 18: throw ArchiveIssue.unsupported
+        case 19: throw ArchiveIssue.passwordOrDamaged
+        case 20: throw ArchiveIssue.fileLimit
+        default: throw ArchiveIssue.helperFailure
         }
-        if reason.contains("missing volume") || reason.contains("cannot find volume") {
-            throw ArchiveIssue.missingVolume
-        }
-        if reason.contains("unsupported method") { throw ArchiveIssue.unsupported }
-        if reason.contains("no space left on device") { throw ArchiveIssue.capacity }
-        if request != nil {
-            switch child.terminationStatus {
-            case 11: throw ArchiveIssue.changed
-            case 12: throw ArchiveIssue.capacity
-            case 13: throw ArchiveIssue.output
-            case 14: throw ArchiveIssue.damaged
-            case 15: throw ArchiveIssue.helperLimit
-            default: throw ArchiveIssue.helperFailure
-            }
-        }
-        if child.terminationStatus == 2 { throw ArchiveIssue.damaged }
-        throw ArchiveIssue.helperFailure
     }
 }
 

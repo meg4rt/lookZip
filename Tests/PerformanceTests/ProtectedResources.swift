@@ -9,14 +9,11 @@ func catalogResourceRegression() throws {
     var baseline: ResourceSample?
     for (round, size) in [1000, 50000, 50000, 50000, 50000, ProtectedCatalogLimits.entries].enumerated() {
         try autoreleasepool {
-            var text = ""
-            let mixed = round == 4
+            var bytes = listingHeader(UInt32(size))
             for i in 0..<size {
-                let time = mixed ? String(format: "%02d:%02d:%02d", i / 3600, i / 60 % 60, i % 60) : "11:11:11"
-                text +=
-                    "Path = Folder/sample\(i).txt\nSize = 20\nEncrypted = +\nCRC = 00000000\nModified = 2024-01-01 \(time)\n\n"
+                let ticks: UInt64 = 116444736000000000 + UInt64(round == 4 ? i : 0) * 10000000
+                bytes.append(listingRecord("Folder/sample\(i).txt", ticks: ticks))
             }
-            let bytes = Data(text.utf8)
             let clock = ProcessInfo.processInfo.systemUptime
             let parser = ProtectedListingParser(format: .sevenZip)
             try bytes.withUnsafeBytes { raw in

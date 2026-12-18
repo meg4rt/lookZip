@@ -1,5 +1,5 @@
 #!/bin/bash
-# Local test package only. Compile the pinned SDK in a separate, signed executable.
+# Build the bundled native 7-Zip archive reader/writer for both app architectures.
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
 source Scripts/signing.sh
@@ -10,6 +10,9 @@ checksum=a4e374c8f864f51df48c2cfd0e1413ec3b2ea030deae852d6a655402ebb61ac4
 sourceFile=${LOOKZIP_7ZIP_SOURCE:-"$PWD/.build/7z${version}-src.tar.xz"}
 work=$(mktemp -d "$LOOKZIP_BUILD/native7z.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
+if [[ ! -f "$sourceFile" && -z ${LOOKZIP_7ZIP_SOURCE:-} && -f Vendor/7zip/7z2606-src.tar.xz ]]; then
+    sourceFile="$PWD/Vendor/7zip/7z2606-src.tar.xz"
+fi
 if [[ ! -f "$sourceFile" ]]; then
     curl -fSL --retry 2 --max-time 300 --proto '=https' \
         "https://github.com/ip7z/7zip/releases/download/26.06/7z${version}-src.tar.xz" -o "$work/source.tar.xz"
@@ -32,6 +35,21 @@ Scripts/check-native-writer.sh "$work"
 lipo -create "$work/writer-arm64" "$work/writer-x86_64" -output "$destination/LookZip7z"
 slices=" $(lipo -archs "$destination/LookZip7z") "
 [[ "$slices" == *" arm64 "* && "$slices" == *" x86_64 "* ]]
-codesign "${sign[@]}" --identifier app.lookzip.mac.native-writer "$destination/LookZip7z"
+for arch in arm64 x86_64; do
+    minos=$(xcrun vtool -arch "$arch" -show-build "$destination/LookZip7z" | awk '$1 == "minos" {print $2}')
+    [[ "$minos" == "$MACOSX_DEPLOYMENT_TARGET" ]] || {
+        echo "Native helper minimum version $minos does not match $MACOSX_DEPLOYMENT_TARGET ($arch)" >&2
+        exit 1
+    }
+done
+codesign "${sign[@]}" --identifier app.lookzip.mac.sevenzip "$destination/LookZip7z"
 codesign --verify --strict --all-architectures "$destination/LookZip7z"
-cat "$work/DOC/License.txt" "$work/DOC/copying.txt" "$work/DOC/unRarLicense.txt" > "$destination/Native-Licenses.txt"
+{
+    cat "$work/DOC/License.txt"
+    printf '\n\n7-Zip README\n-------------\n'
+    cat "$work/DOC/readme.txt"
+    printf '\n\nLGPL\n----\n'
+    cat "$work/DOC/copying.txt"
+    printf '\n\nUnRAR restriction\n------------------\n'
+    cat "$work/DOC/unRarLicense.txt"
+} > "$destination/Native-Licenses.txt"
