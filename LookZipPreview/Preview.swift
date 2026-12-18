@@ -71,7 +71,7 @@ final class PreviewViewController: NSViewController, @preconcurrency QLPreviewin
         stopPreview()
         completion = handler
         let token = generation
-        loadViewIfNeeded()
+        _ = view  // Accessing the view also triggers lazy loading on Ventura.
         list.reset()
         titleLabel.stringValue = url.lastPathComponent
         icon.image = NSWorkspace.shared.icon(for: .archive)

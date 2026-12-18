@@ -73,7 +73,7 @@ import Foundation
     }
 }
 SWIFT
-swiftc -O -g -swift-version 6 -parse-as-library -target "$(uname -m)-apple-macosx14.0" \
+swiftc -O -g -swift-version 6 -parse-as-library -target "$(uname -m)-apple-macosx${MACOSX_DEPLOYMENT_TARGET}" \
   -I "$bin/Modules" -I "$bin/CArchive.build" -I Packages/CArchive/include \
   "$work/Probe.swift" "$bin/ArchiveCore.build/"*.swift.o "$bin/CArchive.build/"*.c.o \
   Vendor/libarchive/liblookarchive.a -lz -lbz2 -llzma -liconv -lsqlite3 -framework Security \

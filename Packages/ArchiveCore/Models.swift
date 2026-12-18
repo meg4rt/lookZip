@@ -157,7 +157,8 @@ public struct ExtractionRequest: Sendable {
     ) {
         self.source = source
         destination = to
-        self.ids = ids
+        // Only a request without any selection represents the whole archive.
+        self.ids = folders.isEmpty ? ids : (ids ?? [])
         self.folders = folders
         self.password = password
         self.allowLarge = allowLarge
@@ -165,7 +166,8 @@ public struct ExtractionRequest: Sendable {
     func includes(_ e: ArchiveEntry) -> Bool {
         guard let ids, !ids.contains(e.id) else { return true }
         guard !folders.isEmpty else { return false }
-        if folders.contains(e.path) { return true }
+        // Archives can contain a file and a directory with the same normalized path.
+        if e.folder && folders.contains(e.path) { return true }
         // A leading combining mark can join the preceding slash into one Character.
         // Split at actual separators, then use String equality for NFC/NFD equivalents.
         let bytes = e.path.utf8

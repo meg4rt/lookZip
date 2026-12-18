@@ -1,7 +1,7 @@
 #!/bin/bash
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 export CLANG_MODULE_CACHE_PATH="$PWD/.build/clang-cache" SWIFTPM_MODULECACHE_OVERRIDE="$PWD/.build/swift-cache"
-export MACOSX_DEPLOYMENT_TARGET=14.0
+export MACOSX_DEPLOYMENT_TARGET=13.0
 engine=system
 if [[ -f Vendor/libarchive/liblookarchive.a ]]; then
   engine="pinned-$(shasum -a 256 Vendor/libarchive/liblookarchive.a | cut -c1-16)"

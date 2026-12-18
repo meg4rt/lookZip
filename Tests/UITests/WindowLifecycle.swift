@@ -92,12 +92,13 @@ import Testing
     let src = try f.make("item.txt")
     let url = try await f.engine.create(request: .init([src], to: f.url("one.zip"))).url
     let preview = PreviewViewController()
-    preview.loadViewIfNeeded()
-    let outlines = preview.view.subviews.compactMap { ($0 as? NSScrollView)?.documentView as? NSOutlineView }
-    let table = try #require(outlines.first)
+    #expect(!preview.isViewLoaded)
     for _ in 0..<3 {
         var callbacks = 0
         preview.preparePreviewOfFile(at: url) { _ in callbacks += 1 }
+        try #require(preview.isViewLoaded)
+        let outlines = preview.view.subviews.compactMap { ($0 as? NSScrollView)?.documentView as? NSOutlineView }
+        let table = try #require(outlines.first)
         for _ in 0..<200 where callbacks == 0 { try await Task.sleep(for: .milliseconds(10)) }
         #expect(table.numberOfRows == 1)
         preview.viewDidDisappear()

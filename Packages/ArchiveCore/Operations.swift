@@ -51,33 +51,42 @@ private func numbered(_ name: String, _ n: Int, folder: Bool) -> String {
     return "\((name as NSString).deletingPathExtension) \(n).\(ext)"
 }
 // Private sibling staging, then a single exclusive rename. The destination is never removed.
-private final class Workspace {
-    let folder: URL, token = UUID().uuidString
-    private var journal: URL?
-    private var ownerFD: Int32 = -1
-    static var records: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("LookZip/Transactions")
+final class Workspace {
+    let folder: URL
+    private let journal: URL
+    private let ownerFD: Int32
+    static var records: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("LookZip/Transactions", isDirectory: true)
     }
-    init(_ parent: URL) throws {
+    init(_ parent: URL, records: URL? = Workspace.records) throws {
+        guard let records else { throw ArchiveIssue.output }
+        let token = UUID().uuidString
         folder = parent.appendingPathComponent(".lookzip-" + token, isDirectory: true)
+        journal = records.appendingPathComponent(token)
         guard mkdir(folder.path, 0o700) == 0 else { throw ArchiveIssue.output }
+        // Do not write any payload until the locked stage is discoverable after a crash.
+        var fd: Int32 = -1
         do {
             let marker = folder.appendingPathComponent("owner")
-            try Data(token.utf8).write(to: marker)
-            ownerFD = open(marker.path, O_RDONLY | O_NOFOLLOW)
-            guard ownerFD >= 0, flock(ownerFD, LOCK_EX | LOCK_NB) == 0 else { throw ArchiveIssue.output }
-            try FileManager.default.createDirectory(at: Self.records, withIntermediateDirectories: true)
-            let file = Self.records.appendingPathComponent(token)
-            try Data(folder.path.utf8).write(to: file, options: .atomic)
-            journal = file
-        } catch { /* Restricted test environments may lack Application Support. */  }
+            try Data(token.utf8).write(to: marker, options: .withoutOverwriting)
+            fd = open(marker.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0, flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw ArchiveIssue.output }
+            try FileManager.default.createDirectory(at: records, withIntermediateDirectories: true)
+            try Data(folder.path.utf8).write(to: journal, options: .atomic)
+            ownerFD = fd
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            if fd >= 0 { close(fd) }
+            throw ArchiveIssue.output
+        }
     }
     deinit {
-        if (try? FileManager.default.removeItem(at: folder)) != nil, let journal {
+        // Keep the journal for another cleanup attempt if the stage is still present.
+        if (try? FileManager.default.removeItem(at: folder)) != nil {
             try? FileManager.default.removeItem(at: journal)
         }
-        if ownerFD >= 0 { close(ownerFD) }
+        close(ownerFD)
     }
     func commit(_ payload: URL, name: String, directory: Bool) throws -> URL {
         guard !name.isEmpty, name != ".", name != "..", !name.contains("/") else { throw ArchiveIssue.unsafe }
@@ -95,8 +104,12 @@ private final class Workspace {
 }
 extension LibArchiveEngine {
     public static func cleanAbandonedTasks() {
+        guard let records = Workspace.records else { return }
+        cleanAbandonedTasks(in: records)
+    }
+    static func cleanAbandonedTasks(in records: URL) {
         let fm = FileManager.default
-        for file in (try? fm.contentsOfDirectory(at: Workspace.records, includingPropertiesForKeys: nil))
+        for file in (try? fm.contentsOfDirectory(at: records, includingPropertiesForKeys: nil))
             ?? []
         {
             let id = file.lastPathComponent

@@ -73,7 +73,14 @@ struct Content: View {
                 if model.loading {
                     ProgressView(model.status).frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if !model.errorText.isEmpty {
-                    ContentUnavailableView(model.errorText, systemImage: "exclamationmark.triangle")
+                    if #available(macOS 14, *) {
+                        ContentUnavailableView(model.errorText, systemImage: "exclamationmark.triangle")
+                    } else {
+                        VStack(spacing: 12) {
+                            Image(systemName: "exclamationmark.triangle").font(.largeTitle).foregroundStyle(.secondary)
+                            Text(model.errorText).font(.headline).multilineTextAlignment(.center)
+                        }.padding().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 } else {
                     HSplitView {
                         VStack(alignment: .leading, spacing: 4) {
@@ -140,11 +147,12 @@ struct Content: View {
                 }
             }
         }
-        .onChange(of: model.query) { model.refresh() }.onChange(of: model.focusSearch) { focus = true }
-        .onChange(of: model.encoding) {
+        .onChange(of: model.query) { _ in model.refresh() }
+        .onChange(of: model.focusSearch) { _ in focus = true }
+        .onChange(of: model.encoding) { _ in
             if let url = model.source, !model.loading { model.open(url, reload: true) }
         }
-        .onChange(of: model.showJunk) { if let url = model.source { model.open(url, reload: true) } }
+        .onChange(of: model.showJunk) { _ in if let url = model.source { model.open(url, reload: true) } }
         .background(WindowAnchor(view: model.windowAnchor).allowsHitTesting(false))
         .dropDestination(for: URL.self) { urls, _ in
             model.receive(urls)
@@ -222,7 +230,7 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Toggle(tr("显示系统冗余文件", "Show macOS metadata"), isOn: $model.showJunk).onChange(of: model.showJunk)
-            { UserDefaults.standard.set(model.showJunk, forKey: "showJunk") }
+            { value in UserDefaults.standard.set(value, forKey: "showJunk") }
             Toggle(tr("完成后不打开 Finder", "Keep Finder closed after completion"), isOn: $noReveal)
             Text(LibArchiveEngine.version).foregroundStyle(.secondary)
             Button(tr("第三方许可", "Third-party licenses")) {

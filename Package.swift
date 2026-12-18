@@ -5,7 +5,7 @@ let core: Target.Dependency = .product(name: "ArchiveCore", package: "Packages")
 let helper: Target.Dependency = .product(name: "SevenZipSupport", package: "Packages")
 let ui: Target.Dependency = .product(name: "ArchiveUI", package: "Packages")
 let package = Package(
-    name: "LookZip", platforms: [.macOS(.v14)], dependencies: [.package(path: "Packages")],
+    name: "LookZip", platforms: [.macOS(.v13)], dependencies: [.package(path: "Packages")],
     targets: [
         .executableTarget(
             name: "LookZip", dependencies: [core, ui, helper], path: "LookZip", exclude: ["Info.plist", "Resources"]),

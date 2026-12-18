@@ -28,11 +28,14 @@ for arch in arm64 x86_64; do
     cd "$build"
     export PATH=/usr/bin:/bin:/usr/sbin:/sbin
     export CC="$(xcrun -f clang)"
-    export CFLAGS="-O2 -arch $arch -isysroot $sdk -mmacosx-version-min=14.0"
+    export CFLAGS="-O2 -arch $arch -isysroot $sdk -mmacosx-version-min=${MACOSX_DEPLOYMENT_TARGET}"
     export CPPFLAGS="-I$xz -isysroot $sdk -arch $arch"
-    export LDFLAGS="-arch $arch -isysroot $sdk -mmacosx-version-min=14.0"
+    export LDFLAGS="-arch $arch -isysroot $sdk -mmacosx-version-min=${MACOSX_DEPLOYMENT_TARGET}"
     # libtool's kern.argmax probe may return an empty value in restricted shells.
     export lt_cv_sys_max_cmd_len=32768
+    # New SDKs advertise the optional multi-threaded XZ encoder, but Ventura's
+    # liblzma lacks lzma_cputhreads. Keep XZ decoding and the single-thread encoder.
+    export ac_cv_lzma_has_mt=no
     "$src/configure" \
       --disable-shared --enable-static \
       --disable-bsdtar --disable-bsdcpio --disable-bsdcat --disable-bsdunzip \
@@ -40,6 +43,10 @@ for arch in arm64 x86_64; do
       --without-xml2 --without-expat --without-libb2 \
       --with-zlib --with-bz2lib --with-lzma
     grep -Eq '^#define HAVE_LZMA_H 1' config.h
+    if grep -q '^#define HAVE_LZMA_STREAM_ENCODER_MT ' config.h; then
+      echo "Unexpected multi-threaded liblzma requirement" >&2
+      exit 1
+    fi
     make -j4 libarchive.la
   )
 done

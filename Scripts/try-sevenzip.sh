@@ -25,7 +25,7 @@ Scripts/build.sh
 app="$stage/LookZip.app"
 ditto .build/LookZip.app "$app"
 for info in "$app/Contents/Info.plist" "$app/Contents/PlugIns/LookZipPreview.appex/Contents/Info.plist"; do
-  plutil -replace CFBundleVersion -string 19 "$info"
+  plutil -replace CFBundleVersion -string 21 "$info"
 done
 codesign "${sign[@]}" --entitlements LookZipPreview/LookZipPreview.entitlements "$app/Contents/PlugIns/LookZipPreview.appex"
 plutil -insert LookZipExperimental7zz -bool YES "$app/Contents/Info.plist"

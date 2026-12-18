@@ -11,7 +11,7 @@ let links: [LinkerSetting] =
         .linkedLibrary("iconv"), .linkedFramework("Security"),
     ] : [.linkedLibrary("archive")]
 let package = Package(
-    name: "LookZipKit", platforms: [.macOS(.v14)],
+    name: "LookZipKit", platforms: [.macOS(.v13)],
     products: [
         .library(name: "ArchiveCore", targets: ["ArchiveCore"]),
         .library(name: "SevenZipSupport", targets: ["SevenZipSupport"]),

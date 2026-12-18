@@ -14,7 +14,7 @@ for test in Harness fdtest; do
     if [[ $test == Harness && ${LOOKZIP_NATIVE_ASAN:-0} == 1 ]]; then
         flags+=(-fsanitize=address -fno-omit-frame-pointer)
     fi
-    xcrun clang++ -arch "$arch" -mmacosx-version-min=14.0 -std=c++17 -O2 "${flags[@]}" -DZ7_EXTERNAL_CODECS \
+    xcrun clang++ -arch "$arch" -mmacosx-version-min=${MACOSX_DEPLOYMENT_TARGET} -std=c++17 -O2 "${flags[@]}" -DZ7_EXTERNAL_CODECS \
         -I"$src/CPP" -I"$PWD" "Scripts/NativeTests/$test.cpp" \
         "$src/CPP/7zip/Bundles/Format7zF/b/m_$target/"*.o -o "$work/$test"
 done

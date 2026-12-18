@@ -4,9 +4,9 @@
 
 LookZip is a native macOS archive manager. Select an archive in Finder and press **Space** to inspect its directory tree with Quick Look. Open it in LookZip to search for a file, extract one folder, or unpack the entire archive. You can also create and verify ZIP files.
 
-**1.0.13 developer preview** · macOS 14+ · Apple Silicon and Intel · English and Simplified Chinese
+**1.0.14 developer preview** · macOS 13+ · Apple Silicon and Intel · English and Simplified Chinese
 
-> The app and preview extension build for both architectures. Testing so far covers Apple Silicon and selected x86_64 commands under Rosetta. Physical Intel Macs, older macOS releases, and Finder integration still need end-to-end verification.
+> The signed development build launched on an Intel Mac running macOS 13.7.8. Archive round trips and a standalone preview controller passed on that Mac. Finder integration and other Ventura configurations still need verification. See the [compatibility report](Docs/系统兼容性报告.md).
 
 ## Highlights
 
@@ -30,7 +30,7 @@ To protect a ZIP, press **⌘N**, select the files, then turn on **Encrypt with 
 
 Encrypted RAR and 7z, split archives, and Deflate64 extraction are outside the standard build. Support for individual compression methods varies. LookZip skips links and does not preserve all macOS permissions, ACLs, or extended attributes. Use it for documents and data rather than full system backups.
 
-### Local 1.0.13 experiment
+### Local 1.0.14 experiment
 
 The [7zz test build](Docs/构建发布指南.md#本地-7zz-试验版) adds Deflate64 extraction, encrypted RAR and 7z reading, and selected split archives in the app. Press **⌘N**, select the inputs, then choose **7z** in the save panel. Turn on **Encrypt with password**. **Encrypt filenames** is selected by default and can be turned off. ZIP remains the default. Quick Look runs without 7zz.
 

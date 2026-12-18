@@ -1,3 +1,9 @@
+# LookZip 1.0.14 本地 7-Zip 试验版
+
+- 最低运行系统调整为 macOS 13.0。Intel macOS 13.7.8 已通过应用启动、加密 ZIP 和 7z 往返、目录浏览与独立预览测试。
+- 修复使用新 SDK 构建的 libarchive 在 Ventura 启动时找不到 lzma_cputhreads 的问题。源码升级请重新运行 `Scripts/vendor.sh`。
+- 本地开发包采用 Apple Development 签名，尚未公证。Finder 内的空格预览与扩展共存仍待验证。
+
 # LookZip 1.0.13 本地 7-Zip 试验版
 
 - 修复按文件夹解压时，部分以 Unicode 组合字符开头的文件被静默遗漏的问题。

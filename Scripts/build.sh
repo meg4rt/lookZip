@@ -9,10 +9,20 @@ arches=(arm64 x86_64)
 if [[ ${1:-} == --native ]];then arches=("$(uname -m)");fi
 bins=(); extensions=()
 for arch in "${arches[@]}";do
-  args=(-c release --triple "$arch-apple-macosx14.0")
+  args=(-c release --triple "$arch-apple-macosx${MACOSX_DEPLOYMENT_TARGET}")
   spm build "${args[@]}"
   bin=$(spm build "${args[@]}" --show-bin-path)
   for executable in LookZip LookZipPreview LookZipBench; do
+    minos=$(xcrun vtool -arch "$arch" -show-build "$bin/$executable" | awk '$1=="minos" {print $2}')
+    if [[ "$minos" != "$MACOSX_DEPLOYMENT_TARGET" ]]; then
+      echo "Unexpected minimum macOS $minos for $executable ($arch)" >&2
+      exit 1
+    fi
+    imports=$(nm -arch "$arch" -u "$bin/$executable")
+    if grep -Eq '_(lzma_cputhreads|lzma_stream_encoder_mt)$' <<<"$imports"; then
+      echo "Incompatible liblzma dependency in $executable ($arch). Rebuild with Scripts/vendor.sh" >&2
+      exit 1
+    fi
     deps=$(otool -L "$bin/$executable")
     if grep -Eq '^[[:space:]]+(/opt/homebrew/|/usr/local/)' <<<"$deps"; then
       echo "Unexpected third-party dependency in $executable ($arch)" >&2

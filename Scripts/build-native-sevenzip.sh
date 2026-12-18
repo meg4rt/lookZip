@@ -23,9 +23,9 @@ for arch in arm64 x86_64; do
     target=arm64
     if [[ $arch == x86_64 ]]; then target=x64; fi
     make -s -C "$bundle" -f "../../cmpl_mac_$target.mak" -j6 \
-        MY_ARCH="-arch $arch -mmacosx-version-min=14.0"
+        MY_ARCH="-arch $arch -mmacosx-version-min=${MACOSX_DEPLOYMENT_TARGET}"
     # Include the registration objects even if the linker sees no direct references.
-    xcrun clang++ -arch "$arch" -mmacosx-version-min=14.0 -std=c++17 -O2 -DZ7_EXTERNAL_CODECS \
+    xcrun clang++ -arch "$arch" -mmacosx-version-min=${MACOSX_DEPLOYMENT_TARGET} -std=c++17 -O2 -DZ7_EXTERNAL_CODECS \
         -I"$work/CPP" Native/SevenZipWriter.cpp "$bundle/b/m_$target/"*.o -o "$work/writer-$arch"
 done
 Scripts/check-native-writer.sh "$work"
