@@ -153,6 +153,7 @@ private enum Job {
         options.separate = action.separate
         let parents = Set(files.map { $0.deletingLastPathComponent().path })
         var format = action.format
+        var windows = false
         var settings: CreationOptions?
         defer { settings?.detach() }
         if action == .compress {
@@ -164,6 +165,7 @@ private enum Job {
             settings = controls
             guard p.runModal() == .OK, let url = p.url else { throw CancellationError() }
             format = controls.request(files, target: url).format
+            windows = controls.sfx.state == .on
             options.separate = controls.separate.state == .on
             if !options.separate {
                 let merged = try await Task.detached { try FinderSelection(files, extracting: false, merge: true).files }.value
@@ -175,7 +177,7 @@ private enum Job {
         }
         return (options.separate ? files.map { [$0] } : [files]).map { group in
             let dir = options.directory ?? group[0].deletingLastPathComponent()
-            let target = dir.appendingPathComponent((format.singleStream ? group[0].lastPathComponent : Self.base(group)) + "." + format.rawValue)
+            let target = dir.appendingPathComponent((format.singleStream ? group[0].lastPathComponent : Self.base(group)) + "." + (windows ? "exe" : format.rawValue))
             return .compress(settings?.request(group, target: target) ?? CompressionRequest(group, to: target, format: format))
         }
     }

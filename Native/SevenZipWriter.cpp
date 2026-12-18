@@ -136,17 +136,25 @@ struct Progress {
 
 struct Descriptor {
     int fd;
+    Int64 base = 0;
     explicit Descriptor(int f):fd(f) {}
     ~Descriptor() { if (fd >= 0) close(fd); }
     Descriptor(const Descriptor &) = delete;
     Descriptor &operator=(const Descriptor &) = delete;
-    Descriptor(Descriptor &&other) noexcept: fd(std::exchange(other.fd, -1)) {}
+    Descriptor(Descriptor &&other) noexcept: fd(std::exchange(other.fd, -1)), base(other.base) {}
     int finish() { return close(std::exchange(fd, -1)); }
     HRESULT seek(Int64 delta, UInt32 origin, UInt64 *position) {
         if (origin > 2) return E_INVALIDARG;
+        if (base) {
+            struct stat st;
+            if (fstat(fd, &st) != 0) return E_FAIL;
+            const Int64 start = origin == 0 ? base : origin == 1 ? lseek(fd, 0, SEEK_CUR) : st.st_size;
+            if (start < base || __builtin_add_overflow(start, delta, &delta) || delta < base) return E_INVALIDARG;
+            origin = SEEK_SET;
+        }
         const auto offset = lseek(fd, delta, origin);
-        if (offset < 0) return E_FAIL;
-        if (position) *position = offset;
+        if (offset < base) return E_FAIL;
+        if (position) *position = offset - base;
         return S_OK;
     }
 };
@@ -277,7 +285,8 @@ Z7_COM7F_IMF(Output::Seek(Int64 offset, UInt32 origin, UInt64 *position)) {
 }
 Z7_COM7F_IMF(Output::SetSize(UInt64 size)) {
     if (parts) { try { return parts->resize(size); } catch (...) { return E_OUTOFMEMORY; } }
-    return ftruncate(file.fd, size) == 0 ? S_OK : E_FAIL;
+    if (size > UInt64(INT64_MAX - file.base)) return E_INVALIDARG;
+    return ftruncate(file.fd, off_t(size) + file.base) == 0 ? S_OK : E_FAIL;
 }
 Z7_COM7F_IMF(Output::Write(const void *data, UInt32 size, UInt32 *processed)) {
     if (parts) {
@@ -398,7 +407,7 @@ Z7_COM7F_IMF(OpenCallback::CryptoGetTextPassword(BSTR *password)) {
     return request.hidden ? StringToBstr(request.password, password) : E_ABORT;
 }
 
-int create(const Request &r, const char *path, Parts *parts = nullptr) {
+int create(const Request &r, const char *path, Parts *parts = nullptr, const std::vector<Byte> *prefix = nullptr) {
     CMyComPtr<IOutArchive> writer;
     if (CreateObject(&format7z, &IID_IOutArchive, (void **)&writer) != S_OK) return OutputError;
     CMyComPtr<ISetProperties> props;
@@ -409,6 +418,14 @@ int create(const Request &r, const char *path, Parts *parts = nullptr) {
     if (props->SetProperties(names, values, 5) != S_OK) return BadRequest;
     Descriptor fd(parts ? -1 : open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
     if (!parts && fd.fd < 0) return errno == ENOSPC ? Capacity : OutputError;
+    if (prefix) {
+        while (size_t(fd.base) < prefix->size()) {
+            auto n = write(fd.fd, prefix->data() + fd.base, prefix->size() - fd.base);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) return errno == ENOSPC ? Capacity : OutputError;
+            fd.base += n;
+        }
+    }
     auto *sink = new Output(std::move(fd), parts);
     CMyComPtr<IOutStream> out = sink;
     CMyComPtr<IArchiveUpdateCallback> cb = new Update(r);
@@ -417,7 +434,7 @@ int create(const Request &r, const char *path, Parts *parts = nullptr) {
     return 0;
 }
 
-int verify(const Request &r, const char *path, Parts *parts = nullptr) {
+int verify(const Request &r, const char *path, Parts *parts = nullptr, Int64 base = 0) {
     CMyComPtr<IInArchive> reader;
     if (CreateObject(&format7z, &IID_IInArchive, (void **)&reader) != S_OK) return VerificationError;
     CMyComPtr<IInStream> stream;
@@ -425,6 +442,8 @@ int verify(const Request &r, const char *path, Parts *parts = nullptr) {
     else {
         Descriptor fd(open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
         if (fd.fd < 0) return VerificationError;
+        fd.base = base;
+        if (fd.seek(0, SEEK_SET, nullptr) != S_OK) return VerificationError;
         stream = new Input(std::move(fd), nullptr);
     }
     auto *opener = new OpenCallback(r);
@@ -472,6 +491,15 @@ int main(int argc, char **argv) {
     try {
         if (argc == 2 && (!strcmp(argv[1], "read-list") || !strcmp(argv[1], "read-extract")))
             return readArchive(!strcmp(argv[1], "read-extract"));
+        if (argc == 3 && !strcmp(argv[1], "sfx")) {
+            const auto length = number<UInt32>();
+            if (!length || length > (1u << 20)) return BadRequest;
+            std::vector<Byte> prefix(length);
+            readExact(prefix.data(), length);
+            Request request;
+            const int result = create(request, argv[2], nullptr, &prefix);
+            return result ? result : verify(request, argv[2], nullptr, length);
+        }
         if (argc == 3 && !strcmp(argv[1], "volumes")) {
             auto limit = number<UInt64>();
             if (limit < 65536 || limit > INT64_MAX) return BadRequest;

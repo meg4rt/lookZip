@@ -175,3 +175,22 @@ import Testing
         try options.panel(panel, validate: f.url(panel.nameFieldStringValue))
     }
 }
+
+@MainActor @Test func creationWindowsSFX() throws {
+    let panel = NSSavePanel()
+    panel.nameFieldStringValue = "sample.zip"
+    let options = CreationOptions(panel: panel, enableSevenZip: true)
+    defer { options.detach() }
+    options.format.selectItem(at: 1)
+    options.volume.selectItem(at: 2)
+    options.update()
+    options.sfx.state = .on
+    try #require(options.sfx.sendAction(options.sfx.action, to: options.sfx.target))
+    #expect(panel.nameFieldStringValue == "sample.exe")
+    let request = options.request([], target: URL(fileURLWithPath: "/tmp/sample.exe"))
+    #expect(request.windowsSFX && request.volumeSize == nil)
+    options.format.selectItem(at: 0)
+    options.update()
+    #expect(panel.nameFieldStringValue == "sample.zip")
+    #expect(options.sfx.state == .off)
+}

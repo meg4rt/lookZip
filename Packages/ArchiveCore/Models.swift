@@ -221,7 +221,7 @@ public enum ZIPEncryption: String, Sendable, CaseIterable {
 public enum SevenZipPhase: Sendable { case writing, verifying }
 
 public protocol SevenZipWriter: Sendable {
-    func createArchive(_ manifest: SevenZipManifest, to output: URL, volumeSize: Int64?, level: Int, password: String?,
+    func createArchive(_ manifest: SevenZipManifest, to output: URL, volumeSize: Int64?, windowsSFX: Bool, level: Int, password: String?,
                        encryptFilenames: Bool, verify: Bool,
                        progress: (SevenZipPhase, Int64) throws -> Void) throws
 }
@@ -231,6 +231,7 @@ public struct CompressionRequest: Sendable {
     public let zipEncryption: ZIPEncryption
     public let encryptFilenames: Bool
     public let volumeSize: Int64?
+    public let windowsSFX: Bool
     public let smartVolumes: Bool
 
     // Keep disk-relative offsets within the 32-bit fields of ordinary ZIP entries.
@@ -250,7 +251,8 @@ public struct CompressionRequest: Sendable {
     public let files: [URL], destination: URL, level: Int, filter: Bool, verify: Bool
     public init(_ files: [URL], to: URL, level: Int = 6, filter: Bool = true, verify: Bool = true,
                 format: CreationFormat = .zip, password: String? = nil,
-                zipEncryption: ZIPEncryption = .aes256, encryptFilenames: Bool = true, volumeSize: Int64? = nil, smartVolumes: Bool = false) {
+                zipEncryption: ZIPEncryption = .aes256, encryptFilenames: Bool = true, volumeSize: Int64? = nil, smartVolumes: Bool = false, windowsSFX: Bool = false) {
+        self.windowsSFX = windowsSFX
         self.smartVolumes = smartVolumes
         self.volumeSize = volumeSize
         self.zipEncryption = zipEncryption

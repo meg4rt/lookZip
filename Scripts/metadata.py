@@ -4,7 +4,7 @@ import plistlib
 
 def save(name,data):Path(name).write_bytes(plistlib.dumps(data))
 types=['app.lookzip.zip-first-volume','public.zip-archive','com.pkware.zip-archive','public.tar-archive','org.gnu.gnu-tar-archive','org.gnu.gnu-zip-tar-archive','public.tar-bzip2-archive','org.gnu.gnu-zip-archive','public.bzip2-archive','org.tukaani.xz-archive','org.tukaani.tar-xz-archive','org.7-zip.7-zip-archive','com.rarlab.rar-archive','com.rarlab.rar','public.rar-archive']
-base=dict(CFBundleDevelopmentRegion='en',CFBundleLocalizations=['en','zh-Hans'],CFBundleInfoDictionaryVersion='6.0',CFBundleShortVersionString='1.1.1',CFBundleVersion='31',LSMinimumSystemVersion='13.0')
+base=dict(CFBundleDevelopmentRegion='en',CFBundleLocalizations=['en','zh-Hans'],CFBundleInfoDictionaryVersion='6.0',CFBundleShortVersionString='1.1.2',CFBundleVersion='32',LSMinimumSystemVersion='13.0')
 imports=[dict(UTTypeIdentifier=uti,UTTypeDescription=ext.upper()+' Archive',UTTypeConformsTo=['public.archive','public.data'],UTTypeTagSpecification={'public.filename-extension':[ext]}) for uti,ext in [('app.lookzip.zip-first-volume','z01'),('com.rarlab.rar-archive','rar'),('org.7-zip.7-zip-archive','7z')]]
 for uti, suffixes in [
         ('org.zstandard.zstd', ['zst']), ('app.lookzip.zstd-tar', ['tzst']),

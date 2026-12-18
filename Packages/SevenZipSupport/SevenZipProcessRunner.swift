@@ -1,4 +1,5 @@
 import ArchiveCore
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -6,6 +7,7 @@ import Foundation
 public struct SevenZipProcessRunner: Deflate64Decoder, ProtectedArchiveDecoder, SevenZipWriter {
     private let executable: URL
     private let timeout: TimeInterval
+    private let moduleURL: URL?
 
     public static func bundled() -> Self? {
         guard Bundle.main.object(forInfoDictionaryKey: "LookZipNative7Zip") as? Bool == true
@@ -17,7 +19,8 @@ public struct SevenZipProcessRunner: Deflate64Decoder, ProtectedArchiveDecoder, 
         return Self(executable: binary)
     }
 
-    init(executable: URL, timeout: TimeInterval = 300) {
+    init(executable: URL, timeout: TimeInterval = 300, moduleURL: URL? = nil) {
+        self.moduleURL = moduleURL ?? Bundle.main.url(forResource: "7z", withExtension: "sfx")
         self.executable = executable
         self.timeout = timeout
     }
@@ -96,7 +99,7 @@ public struct SevenZipProcessRunner: Deflate64Decoder, ProtectedArchiveDecoder, 
         if let size, delivered != size { throw ArchiveIssue.damaged }
     }
 
-    public func createArchive(_ manifest: SevenZipManifest, to output: URL, volumeSize: Int64?, level: Int, password: String?,
+    public func createArchive(_ manifest: SevenZipManifest, to output: URL, volumeSize: Int64?, windowsSFX: Bool, level: Int, password: String?,
                               encryptFilenames: Bool, verify: Bool,
                               progress: (SevenZipPhase, Int64) throws -> Void) throws {
         let info = ProcessInfo.processInfo
@@ -121,7 +124,16 @@ public struct SevenZipProcessRunner: Deflate64Decoder, ProtectedArchiveDecoder, 
         if let volumeSize {
             withUnsafeBytes(of: volumeSize.littleEndian) { header.insert(contentsOf: $0, at: 0) }
         }
-        try run([volumeSize == nil ? "write" : "volumes", output.path], password: nil, maximum: 128 << 10,
+        if windowsSFX {
+            guard volumeSize == nil, let moduleURL,
+                  let prefix = try? Data(contentsOf: moduleURL),
+                  SHA256.hash(data: prefix).map({ String(format: "%02x", $0) }).joined() ==
+                  "73af2700392aa92bc9342ae63844dfeed157d8d68bd356326a9bddb5e9e312d7"
+            else { throw ArchiveIssue.helperUnavailable }
+            header.insert(contentsOf: prefix, at: 0)
+            withUnsafeBytes(of: UInt32(prefix.count).littleEndian) { header.insert(contentsOf: $0, at: 0) }
+        }
+        try run([windowsSFX ? "sfx" : volumeSize == nil ? "write" : "volumes", output.path], password: nil, maximum: 128 << 10,
                 request: [header, manifest.records]) { chunk in
             for byte in chunk {
                 guard byte == 10 else {

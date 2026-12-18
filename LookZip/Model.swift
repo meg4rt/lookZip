@@ -346,6 +346,8 @@ import UniformTypeIdentifiers
     private let supportsVolumes: Bool
     let format = NSPopUpButton()
     let level = NSPopUpButton()
+    let sfx = NSButton(checkboxWithTitle: tr("创建 Windows 自解压文件（未签名 .exe）", "Windows self-extractor (unsigned .exe)"), target: nil, action: nil)
+    private var previousSFX = false
     let smart = NSButton(checkboxWithTitle: tr("智能分卷（独立 ZIP，两次压缩）", "Independent ZIPs (two passes)"), target: nil, action: nil)
     let volume = NSPopUpButton()
     let customVolume = NSTextField()
@@ -415,7 +417,7 @@ import UniformTypeIdentifiers
         methodRow.addArrangedSubview(NSTextField(labelWithString: tr("加密方式", "Encryption")))
         methodRow.addArrangedSubview(zipMethod)
         encryptNames.state = .on
-        for control in [encrypt, encryptNames, zipMethod] as [NSControl] {
+        for control in [encrypt, encryptNames, zipMethod, sfx] as [NSControl] {
             control.target = self
             control.action = #selector(update)
         }
@@ -464,6 +466,7 @@ import UniformTypeIdentifiers
             rows.append(separate)
             if separate.state == .on { rows.append(original) }
         }
+        if seven { rows.append(sfx) }
         if volume.isEnabled {
             rows.append(volumeRow)
             if volume.indexOfSelectedItem > 0 {
@@ -535,23 +538,26 @@ import UniformTypeIdentifiers
         let newFormat = formats[format.indexOfSelectedItem]
         let seven = newFormat == .sevenZip
         level.isEnabled = newFormat != .tar
-        volume.isEnabled = supportsVolumes && newFormat.supportsEncryption
+        if !seven { sfx.state = .off }
+        let windows = seven && sfx.state == .on
+        volume.isEnabled = supportsVolumes && newFormat.supportsEncryption && !windows
         if !newFormat.supportsEncryption { encrypt.state = .off }
         let current = panel.nameFieldStringValue
-        let suffix = "." + selected.rawValue
+        let suffix = "." + (previousSFX ? "exe" : selected.rawValue)
         let base = current.lowercased().hasSuffix(suffix) ? String(current.dropLast(suffix.count)) : current
         let type = UTType(filenameExtension: "7z") ?? UTType(importedAs: "org.7-zip.7-zip-archive")
-        if newFormat != selected {
+        if newFormat != selected || windows != previousSFX {
             let ext = (newFormat.rawValue as NSString).pathExtension
             let content = UTType(filenameExtension: ext.isEmpty ? newFormat.rawValue : ext) ?? .data
-            panel.allowedContentTypes = [seven ? type : content]
+            panel.allowedContentTypes = [windows ? (UTType(filenameExtension: "exe") ?? .data) : seven ? type : content]
             var name = base
             if let originalName {
                 let plain = (originalName as NSString).deletingPathExtension
                 if newFormat.singleStream && base == plain { name = originalName }
                 if selected.singleStream && !newFormat.singleStream && base == originalName { name = plain }
             }
-            panel.nameFieldStringValue = name + "." + newFormat.rawValue
+            panel.nameFieldStringValue = name + "." + (windows ? "exe" : newFormat.rawValue)
+            previousSFX = windows
             selected = newFormat
             zipMethod.selectItem(at: 0)
             encryptNames.state = .on
@@ -579,7 +585,7 @@ import UniformTypeIdentifiers
 
     func panel(_ sender: Any, validate url: URL) throws {
         if let size = selectedVolumeSize { try CompressionRequest.validateVolumeSize(size, format: selected) }
-        guard url.lastPathComponent.lowercased().hasSuffix("." + selected.rawValue) else { throw ArchiveIssue.output }
+        guard url.lastPathComponent.lowercased().hasSuffix("." + (previousSFX ? "exe" : selected.rawValue)) else { throw ArchiveIssue.output }
         if encrypt.state == .on {
             let value = password.stringValue
             try CompressionRequest.validatePassword(value)
@@ -596,6 +602,6 @@ import UniformTypeIdentifiers
                            password: encrypt.state == .on ? password.stringValue : nil,
                            zipEncryption: zipMethod.indexOfSelectedItem == 1 ? .zipCrypto : .aes256,
                            encryptFilenames: encryptNames.state == .on, volumeSize: selectedVolumeSize,
-                           smartVolumes: selected == .zip && selectedVolumeSize != nil && smart.state == .on)
+                           smartVolumes: selected == .zip && selectedVolumeSize != nil && smart.state == .on, windowsSFX: previousSFX)
     }
 }

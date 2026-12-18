@@ -14,7 +14,7 @@ mkdir -p "$stage/LookZip/Vendor/7zip"
 export COPYFILE_DISABLE=1
 # Include new source files even in an uncommitted development build.
 files=(Package.swift project.yml README.md README_ZH.md Release/ReleaseNotes.md
-       LookZip/*.swift LookZip/Info.plist LookZip/Resources/{AppIcon.icns,Licenses.txt}
+       LookZip/*.swift LookZip/Info.plist LookZip/Resources/{AppIcon.icns,Licenses.txt,7z.sfx}
        LookZipPreview/*.swift LookZipPreview/{Info.plist,LookZipPreview.entitlements}
        LookZip.xcodeproj/project.pbxproj LookZip.xcodeproj/xcshareddata/xcschemes/*.xcscheme
        Packages/Package.swift Packages/*/*.swift Packages/CArchive/{Bridge.c,module.modulemap,include/CArchive.h}

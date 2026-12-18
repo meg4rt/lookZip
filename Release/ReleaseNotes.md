@@ -1,3 +1,8 @@
+# LookZip 1.1.2 开发版（构建 32）
+
+- 选择 7z 后可创建单个 Windows 自解压 EXE。支持密码和文件名加密，不支持分卷，生成的 EXE 未签名。
+- Apple Development 签名，未公证。
+
 # LookZip 1.1.1 开发版（构建 31）
 
 - 支持创建 TAR、TAR.GZ、TAR.BZ2、TAR.XZ 及单文件 GZIP、BZIP2、XZ。

@@ -317,6 +317,9 @@ extension LibArchiveEngine {
     }
     private func pack(_ r: CompressionRequest, _ progress: @escaping ProgressHandler) throws -> ArchiveResult
     {
+        if r.windowsSFX && (r.format != .sevenZip || r.volumeSize != nil || r.smartVolumes) {
+            throw ArchiveIssue.unsupported
+        }
         if !r.format.supportsEncryption {
             guard r.password == nil, r.volumeSize == nil, !r.smartVolumes,
                   r.destination.lastPathComponent.lowercased().hasSuffix("." + r.format.rawValue) else {
@@ -331,7 +334,7 @@ extension LibArchiveEngine {
         if let password = r.password { try CompressionRequest.validatePassword(password) }
         if r.format == .sevenZip {
             guard sevenZipWriter != nil else { throw ArchiveIssue.helperUnavailable }
-            guard r.destination.pathExtension.lowercased() == "7z" else { throw ArchiveIssue.output }
+            guard r.destination.pathExtension.lowercased() == (r.windowsSFX ? "exe" : "7z") else { throw ArchiveIssue.output }
         }
         if let limit = r.volumeSize {
             try CompressionRequest.validateVolumeSize(limit, format: r.format)
@@ -487,7 +490,7 @@ extension LibArchiveEngine {
                 try meter.update(0, tr("正在分卷 ", "Splitting ") + base.lastPathComponent, force: true)
                 try Task.checkCancellation()
             }
-            try sevenZipWriter.createArchive(manifest, to: base, volumeSize: r.volumeSize, level: r.level, password: r.password,
+            try sevenZipWriter.createArchive(manifest, to: base, volumeSize: r.volumeSize, windowsSFX: r.windowsSFX, level: r.level, password: r.password,
                                              encryptFilenames: r.encryptFilenames, verify: r.verify) { next, bytes in
                 let changed = phase != next
                 if changed {
@@ -505,7 +508,7 @@ extension LibArchiveEngine {
                 try FileManager.default.moveItem(at: entry, to: tmp)
                 entry = tmp
             }
-            guard try ProtectedFormat.detect(entry) == .sevenZip else { throw ArchiveIssue.damaged }
+            if !r.windowsSFX, try ProtectedFormat.detect(entry) != .sevenZip { throw ArchiveIssue.damaged }
             return try publish(entry)
         }
 
