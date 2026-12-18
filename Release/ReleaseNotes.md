@@ -1,3 +1,8 @@
+# LookZip 1.1.0 开发版（构建 30）
+
+- 增加 ZST、LZ4、LZMA、TAR.ZST、TAR.LZ4、JAR、WAR、APK、CAB、CPIO、XAR 和 LHA 的目录读取与解压。
+- Apple Development 签名，未公证。
+
 # LookZip 1.0.21 开发版（构建 29）
 
 - ZIP 选择分卷大小后可开启智能分卷。先试压计量，再创建独立 ZIP，单文件超限时停止。

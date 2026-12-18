@@ -21,3 +21,5 @@ Docs/tests.log
 Release/*-source.tar.gz
 __pycache__/
 Vendor/7zip/*.tar.xz
+Vendor/libarchive/*.tar.gz
+Vendor/libarchive/*.tar.gz.part

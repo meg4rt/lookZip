@@ -20,7 +20,7 @@ files=(Package.swift project.yml README.md README_ZH.md Release/ReleaseNotes.md
        Packages/Package.swift Packages/*/*.swift Packages/CArchive/{Bridge.c,module.modulemap,include/CArchive.h}
        Native/SevenZipWriter.cpp Native/SevenZipReader.inc Scripts/*.sh Scripts/*.py Scripts/icon.swift
        Scripts/NativeTests/*.cpp Scripts/NativeTests/*.py Scripts/NativeTests/Fixtures/{SHA256SUMS,*.7z,*.zip,split.7z.00[1-4]} Benchmarks/Bench.swift Tests/*/*.swift
-       Vendor/Licenses/libarchive.txt Vendor/libarchive/zip-cleanup.patch
+       Vendor/Licenses/libarchive.txt Vendor/libarchive/zip-cleanup.patch Vendor/libarchive/{zstd-1.5.7,lz4-1.10.0}.tar.gz
        Docs/构建发布指南.md Docs/第三方许可说明.md)
 for file in "${files[@]}"; do [[ -f "$file" && ! -L "$file" ]]; done
 tar -cf - "${files[@]}" | tar -xf - -C "$stage/LookZip"

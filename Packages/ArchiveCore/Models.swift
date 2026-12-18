@@ -283,7 +283,8 @@ public struct LibArchiveEngine: ArchiveEngine {
     }
     public var capabilities: ArchiveCapabilities {
         .init(
-            read: ["zip", "rar", "7z", "tar", "tgz", "gz", "bz2", "xz", "txz", "tbz", "tbz2"], write: sevenZipWriter == nil ? ["zip"] : ["zip", "7z"])
+            read: ["zip", "rar", "7z", "tar", "tgz", "gz", "bz2", "xz", "txz", "tbz", "tbz2",
+                   "zst", "tzst", "lz4", "lzma", "jar", "war", "apk", "cab", "cpio", "xar", "lha", "lzh"], write: sevenZipWriter == nil ? ["zip"] : ["zip", "7z"])
     }
     public static var version: String { String(cString: archive_version_string()) }
 }

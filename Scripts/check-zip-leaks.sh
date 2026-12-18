@@ -76,7 +76,7 @@ SWIFT
 swiftc -O -g -swift-version 6 -parse-as-library -target "$(uname -m)-apple-macosx${MACOSX_DEPLOYMENT_TARGET}" \
   -I "$bin/Modules" -I "$bin/CArchive.build" -I Packages/CArchive/include \
   "$work/Probe.swift" "$bin/ArchiveCore.build/"*.swift.o "$bin/CArchive.build/"*.c.o \
-  Vendor/libarchive/liblookarchive.a -lz -lbz2 -llzma -liconv -lsqlite3 -framework Security \
+  Vendor/libarchive/liblookarchive.a -lz -lbz2 -llzma -lexpat -liconv -lsqlite3 -framework Security \
   -o "$work/Probe"
 failed=0
 for scenario in plain create verify roundtrip write-error write-error-aes write-error-legacy cancel-aes; do

@@ -73,7 +73,7 @@ swiftc -O -swift-version 6 -target "x86_64-apple-macosx${MACOSX_DEPLOYMENT_TARGE
     -I "$bin/Modules" -I "$bin/CArchive.build" -I Packages/CArchive/include \
     "$scratch/RoundTrip.swift" Packages/SevenZipSupport/SevenZipProcessRunner.swift \
     "$bin/ArchiveCore.build/"*.swift.o "$bin/CArchive.build/"*.c.o \
-    Vendor/libarchive/liblookarchive.a -lz -lbz2 -llzma -liconv -lsqlite3 -framework Security \
+    Vendor/libarchive/liblookarchive.a -lz -lbz2 -llzma -lexpat -liconv -lsqlite3 -framework Security \
     -o "$scratch/RoundTrip"
 if [[ ${1:-} == --export ]]; then
     # Copy only the standalone probe and its helper, never test inputs or passwords.

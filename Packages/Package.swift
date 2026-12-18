@@ -8,7 +8,7 @@ let links: [LinkerSetting] =
     FileManager.default.fileExists(atPath: pinned)
     ? [
         .unsafeFlags([pinned]), .linkedLibrary("z"), .linkedLibrary("bz2"), .linkedLibrary("lzma"),
-        .linkedLibrary("iconv"), .linkedFramework("Security"),
+        .linkedLibrary("expat"), .linkedLibrary("iconv"), .linkedFramework("Security"),
     ] : [.linkedLibrary("archive")]
 let package = Package(
     name: "LookZipKit", platforms: [.macOS(.v13)],

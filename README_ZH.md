@@ -4,7 +4,9 @@
 
 LookZip 是一款原生 macOS 压缩文件管理工具。在 Finder 中选中压缩包，按**空格键**即可通过快速查看（Quick Look）浏览目录。用 LookZip 打开后，可以搜索文件、只提取需要的文件夹、完整解压，或将多个文件和目录打包成 ZIP 或 7z 并校验。
 
-**1.0.21 原生引擎开发候选版** · macOS 13 及以上 · Apple Silicon 与 Intel · 简体中文和英文界面
+**1.1.0 原生引擎开发候选版** · macOS 13 及以上 · Apple Silicon 与 Intel · 简体中文和英文界面
+
+- **1.1.0** 增加 ZST、LZ4、LZMA、TAR.ZST、TAR.LZ4、JAR、WAR、APK、CAB、CPIO、XAR 和 LHA 的目录读取与解压。
 
 - **1.0.21** ZIP 选择分卷大小后可开启智能分卷。先试压计量，再创建独立 ZIP，单文件超限时停止。
 

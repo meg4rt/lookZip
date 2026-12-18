@@ -101,6 +101,14 @@ final class Reader {
             archive_read_support_filter_gzip(r)
             archive_read_support_filter_bzip2(r)
             archive_read_support_filter_xz(r)
+            // Enable optional filters only for matching suffixes. Never invoke a CLI fallback.
+            let ext = request.url.pathExtension.lowercased()
+            if ["zst", "tzst"].contains(ext) && archive_read_support_filter_zstd(r) != 0
+                || ext == "lz4" && archive_read_support_filter_lz4(r) != 0
+                || ext == "lzma" && archive_read_support_filter_lzma(r) != 0 {
+                archive_read_free(r)
+                throw ArchiveIssue.unsupported
+            }
             if raw {
                 archive_read_support_format_raw(r)
             } else if zip || request.snapshot?.zipVolumeFormat == .splitZIP {
@@ -112,6 +120,13 @@ final class Reader {
                 }
             } else {
                 archive_read_support_format_tar(r)
+                switch ext {
+                case "cab": archive_read_support_format_cab(r)
+                case "cpio": archive_read_support_format_cpio(r)
+                case "xar": archive_read_support_format_xar(r)
+                case "lha", "lzh": archive_read_support_format_lha(r)
+                default: break
+                }
                 archive_read_support_format_7zip(r)
                 archive_read_support_format_rar(r)
                 archive_read_support_format_rar5(r)
@@ -133,7 +148,7 @@ final class Reader {
         }
         if let r = try open(false) {
             storedHandle = r
-        } else if !zip, ["xz", "bz2", "gz"].contains(request.url.pathExtension.lowercased()),
+        } else if !zip, ["xz", "bz2", "gz", "zst", "lzma", "lz4"].contains(request.url.pathExtension.lowercased()),
             !request.url.deletingPathExtension().lastPathComponent.lowercased().hasSuffix(".tar"),
             let r = try open(true)
         {
