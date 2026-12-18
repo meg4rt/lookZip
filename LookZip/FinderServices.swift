@@ -160,7 +160,7 @@ private enum Job {
             p.directoryURL = files[0].deletingLastPathComponent()
             p.nameFieldStringValue = Self.base(files) + ".zip"
             let controls = CreationOptions(panel: p, enableSevenZip: model.engine.capabilities.write.contains("7z"),
-                                           batch: files.count > 1)
+                                           batch: files.count > 1, inputs: files)
             settings = controls
             guard p.runModal() == .OK, let url = p.url else { throw CancellationError() }
             format = controls.request(files, target: url).format
@@ -175,7 +175,7 @@ private enum Job {
         }
         return (options.separate ? files.map { [$0] } : [files]).map { group in
             let dir = options.directory ?? group[0].deletingLastPathComponent()
-            let target = dir.appendingPathComponent(Self.base(group) + "." + format.rawValue)
+            let target = dir.appendingPathComponent((format.singleStream ? group[0].lastPathComponent : Self.base(group)) + "." + format.rawValue)
             return .compress(settings?.request(group, target: target) ?? CompressionRequest(group, to: target, format: format))
         }
     }

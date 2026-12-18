@@ -4,7 +4,9 @@
 
 LookZip is a native macOS archive manager. Select an archive in Finder and press **Space** to inspect its directory tree with Quick Look. Open it in LookZip to search for a file, extract one folder, or unpack the entire archive. You can also create and verify ZIP and 7z archives.
 
-**1.1.0 native-engine development candidate** · macOS 13+ · Apple Silicon and Intel · English and Simplified Chinese
+**1.1.1 native-engine development candidate** · macOS 13+ · Apple Silicon and Intel · English and Simplified Chinese
+
+- **1.1.1** Create TAR, TAR.GZ, TAR.BZ2, TAR.XZ and single-file GZIP, BZIP2 and XZ streams.
 
 - **1.1.0** Read and extract ZST, LZ4, LZMA, TAR.ZST, TAR.LZ4, JAR, WAR, APK, CAB, CPIO, XAR and LHA.
 
@@ -33,8 +35,8 @@ LookZip is a native macOS archive manager. Select an archive in Finder and press
 | ZIP and ZIP64 | Yes | Yes |
 | ZipCrypto and AES ZIP | Enter the password in the app | AES-256 or ZipCrypto |
 | RAR, RAR5, 7z | Native reader, including encrypted and selected split archives, including mixed-case RAR volume extensions | 7z |
-| TAR, TAR.GZ / TGZ, TAR.BZ2, TAR.XZ | Yes | No |
-| GZ, BZ2, XZ | Single compressed file | No |
+| TAR, TAR.GZ / TGZ, TAR.BZ2, TAR.XZ | Yes | Yes |
+| GZ, BZ2, XZ | Single compressed file | Yes |
 
 To protect a ZIP, press **⌘N**, select the files, then turn on **Encrypt with password** in the save panel. AES-256 is the default. Use ZipCrypto only for older apps because it offers weak protection. Both modes leave file and folder names visible. Include at least one nonempty file.
 

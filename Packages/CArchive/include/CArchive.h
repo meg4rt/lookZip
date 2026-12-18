@@ -82,3 +82,8 @@ int archive_read_support_format_cab(struct archive *);
 int archive_read_support_format_cpio(struct archive *);
 int archive_read_support_format_xar(struct archive *);
 int archive_read_support_format_lha(struct archive *);
+int archive_write_set_format_pax_restricted(struct archive *);
+int archive_write_set_format_raw(struct archive *);
+int archive_write_add_filter_gzip(struct archive *);
+int archive_write_add_filter_bzip2(struct archive *);
+int archive_write_add_filter_xz(struct archive *);

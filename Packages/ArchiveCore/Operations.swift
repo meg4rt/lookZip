@@ -317,6 +317,17 @@ extension LibArchiveEngine {
     }
     private func pack(_ r: CompressionRequest, _ progress: @escaping ProgressHandler) throws -> ArchiveResult
     {
+        if !r.format.supportsEncryption {
+            guard r.password == nil, r.volumeSize == nil, !r.smartVolumes,
+                  r.destination.lastPathComponent.lowercased().hasSuffix("." + r.format.rawValue) else {
+                throw ArchiveIssue.unsupported
+            }
+            if r.format.singleStream {
+                guard r.files.count == 1, try ArchiveSnapshot.read(r.files[0], follow: false).isRegular else {
+                    throw ArchiveIssue.invalidSelection
+                }
+            }
+        }
         if let password = r.password { try CompressionRequest.validatePassword(password) }
         if r.format == .sevenZip {
             guard sevenZipWriter != nil else { throw ArchiveIssue.helperUnavailable }
@@ -541,10 +552,27 @@ extension LibArchiveEngine {
             if needsClose { _ = archive_write_close(writer) }
             archive_write_free(writer)
         }
-        guard archive_write_set_format_zip(writer) == 0,
-            archive_write_set_options(
-                writer, "zip:compression-level=\(min(9,max(1,r.level))),zip:hdrcharset=UTF-8") == 0
-        else { throw ArchiveIssue.output }
+        if r.format == .zip {
+            guard archive_write_set_format_zip(writer) == 0,
+                archive_write_set_options(writer, "zip:compression-level=\(min(9,max(1,r.level))),zip:hdrcharset=UTF-8") == 0
+            else { throw ArchiveIssue.output }
+        } else {
+            let status = r.format.singleStream ? archive_write_set_format_raw(writer)
+                : archive_write_set_format_pax_restricted(writer)
+            guard status == 0, archive_write_set_bytes_per_block(writer, 0) == 0 else { throw ArchiveIssue.output }
+            let filter: Int32 = switch r.format {
+            case .gzip, .tarGzip: archive_write_add_filter_gzip(writer)
+            case .bzip, .tarBzip: archive_write_add_filter_bzip2(writer)
+            case .xz, .tarXZ: archive_write_add_filter_xz(writer)
+            default: 0
+            }
+            guard filter == 0 else { throw ArchiveIssue.unsupported }
+            if r.format != .tar {
+                let maxLevel = r.format == .xz || r.format == .tarXZ ? 6 : 9
+                guard archive_write_set_options(writer, "compression-level=\(min(maxLevel, max(1,r.level)))") == 0
+                else { throw ArchiveIssue.output }
+            }
+        }
         if let password = r.password {
             guard archive_write_set_options(writer, "zip:encryption=\(r.zipEncryption.rawValue)") == 0,
                   archive_write_set_passphrase(writer, password) == 0 else { throw ArchiveIssue.unsupported }

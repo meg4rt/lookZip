@@ -1,3 +1,8 @@
+# LookZip 1.1.1 开发版（构建 31）
+
+- 支持创建 TAR、TAR.GZ、TAR.BZ2、TAR.XZ 及单文件 GZIP、BZIP2、XZ。
+- Apple Development 签名，未公证。
+
 # LookZip 1.1.0 开发版（构建 30）
 
 - 增加 ZST、LZ4、LZMA、TAR.ZST、TAR.LZ4、JAR、WAR、APK、CAB、CPIO、XAR 和 LHA 的目录读取与解压。

@@ -92,7 +92,8 @@ import Testing
     let panel = NSSavePanel()
     let options = CreationOptions(panel: panel, enableSevenZip: false)
     defer { options.detach() }
-    #expect(options.format.numberOfItems == 1)
+    #expect(!options.format.itemTitles.contains("7z"))
+    #expect(options.format.itemTitles.contains("TAR"))
     options.encrypt.state = .on
     options.update()
     let view = try #require(panel.accessoryView)
@@ -156,4 +157,21 @@ import Testing
     options.update()
     #expect(!options.customVolume.isDescendant(of: accessory))
     #expect(options.request([], target: target).volumeSize == nil)
+}
+
+@MainActor @Test func creationAdditionalFormats() throws {
+    let f = try Fixture()
+    let file = try f.make("doc.txt")
+    let panel = NSSavePanel()
+    panel.nameFieldStringValue = "doc.zip"
+    let options = CreationOptions(panel: panel, enableSevenZip: true, inputs: [file])
+    defer { options.detach() }
+    for item in CreationFormat.allCases {
+        options.format.selectItem(withTitle: item.label)
+        options.update()
+        #expect(options.level.isEnabled == (item != .tar))
+        #expect(options.volume.isEnabled == item.supportsEncryption)
+        #expect(panel.nameFieldStringValue.hasSuffix("." + item.rawValue))
+        try options.panel(panel, validate: f.url(panel.nameFieldStringValue))
+    }
 }

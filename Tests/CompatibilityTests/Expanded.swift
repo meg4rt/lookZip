@@ -40,3 +40,23 @@ func additionalSamples(ext: String) async throws {
         for path in names { #expect(FileManager.default.fileExists(atPath: output.url.appendingPathComponent(path).path)) }
     } else { try await verifyAdditional(f, u, file: "data.txt") }
 }
+
+@Test(arguments: CreationFormat.allCases.filter { !$0.supportsEncryption })
+func writeTarAndStreams(format: CreationFormat) async throws {
+    let f = try Fixture()
+    let original = try f.make("folder/file.txt", "Hello 世界")
+    let source = format.singleStream ? original : original.deletingLastPathComponent()
+    let target = f.url("example." + format.rawValue)
+    let result = try await f.engine.create(request: .init([source], to: target, format: format))
+    let output = try await f.engine.extract(request: .init(.init(result.url), to: f.root))
+    let item = output.url.appendingPathComponent(format.singleStream ? "example" : "folder/file.txt")
+    #expect(try Data(contentsOf: item) == Data(contentsOf: original))
+    if format.singleStream {
+        await #expect(throws: ArchiveIssue.invalidSelection) {
+            _ = try await f.engine.create(request: .init([original, original], to: target, format: format))
+        }
+    } else { try f.run("/usr/bin/tar", ["-tf", target.path]) }
+    await #expect(throws: ArchiveIssue.unsupported) {
+        _ = try await f.engine.create(request: .init([source], to: target, format: format, password: "synthetic"))
+    }
+}

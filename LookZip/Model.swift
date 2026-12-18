@@ -206,7 +206,7 @@ import UniformTypeIdentifiers
         let panel = NSSavePanel()
         panel.nameFieldStringValue =
             (urls.count == 1 ? urls[0].deletingPathExtension().lastPathComponent : "Archive") + ".zip"
-        let options = CreationOptions(panel: panel, enableSevenZip: engine.capabilities.write.contains("7z"))
+        let options = CreationOptions(panel: panel, enableSevenZip: engine.capabilities.write.contains("7z"), inputs: urls)
         savePanel = panel
         panel.beginSheetModal(for: window) { [weak self, weak panel] response in
             defer { options.detach() }
@@ -339,6 +339,11 @@ import UniformTypeIdentifiers
     let separate = NSButton(checkboxWithTitle: tr("分别压缩（自动使用各自名称）", "Separate archives using original names"), target: nil, action: nil)
     let original = NSButton(checkboxWithTitle: tr("保存到各自原目录", "Save in original folders"), target: nil, action: nil)
     private let batch: Bool
+    private let formats: [CreationFormat]
+    private let allowsRaw: Bool
+    private let inputCount: Int
+    private let originalName: String?
+    private let supportsVolumes: Bool
     let format = NSPopUpButton()
     let level = NSPopUpButton()
     let smart = NSButton(checkboxWithTitle: tr("智能分卷（独立 ZIP，两次压缩）", "Independent ZIPs (two passes)"), target: nil, action: nil)
@@ -377,14 +382,20 @@ import UniformTypeIdentifiers
     private weak var panel: NSSavePanel?
     private var selected: CreationFormat = .zip
 
-    init(panel: NSSavePanel, enableSevenZip: Bool, batch: Bool = false) {
+    init(panel: NSSavePanel, enableSevenZip: Bool, batch: Bool = false, inputs: [URL] = []) {
+        formats = CreationFormat.allCases.filter { $0 != .sevenZip || enableSevenZip }
+        supportsVolumes = enableSevenZip
+        inputCount = inputs.count
+        originalName = inputs.count == 1 ? inputs.first?.lastPathComponent : nil
+        allowsRaw = !inputs.contains { $0.hasDirectoryPath || (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
         self.batch = batch
         super.init()
         self.panel = panel
         separate.target = self
         separate.action = #selector(update)
         original.state = .on
-        format.addItems(withTitles: enableSevenZip ? ["ZIP", "7z"] : ["ZIP"])
+        format.addItems(withTitles: formats.map(\.label))
+        format.autoenablesItems = false
         format.target = self
         format.action = #selector(update)
         volume.addItems(withTitles: [tr("不分卷", "Off"), "100 MB", "500 MB", "1 GB", "2 GB", "4 GB", tr("自定义", "Custom")])
@@ -460,7 +471,8 @@ import UniformTypeIdentifiers
                 rows.append(volumeHint)
             }
         }
-        rows += [filter, verify, encrypt]
+        rows += [filter, verify]
+        if selected.supportsEncryption { rows.append(encrypt) }
         if encrypted {
             rows.append(seven ? encryptNames : methodRow)
             rows += [password, confirmation]
@@ -517,15 +529,29 @@ import UniformTypeIdentifiers
 
     @objc func update() {
         guard let panel else { return }
-        let seven = format.indexOfSelectedItem == 1
-        let newFormat: CreationFormat = seven ? .sevenZip : .zip
+        let raw = allowsRaw && (inputCount <= 1 || separate.state == .on)
+        for (i, item) in formats.enumerated() where item.singleStream { format.item(at: i)?.isEnabled = raw }
+        if !raw && formats[format.indexOfSelectedItem].singleStream { format.selectItem(at: 0) }
+        let newFormat = formats[format.indexOfSelectedItem]
+        let seven = newFormat == .sevenZip
+        level.isEnabled = newFormat != .tar
+        volume.isEnabled = supportsVolumes && newFormat.supportsEncryption
+        if !newFormat.supportsEncryption { encrypt.state = .off }
         let current = panel.nameFieldStringValue
         let suffix = "." + selected.rawValue
         let base = current.lowercased().hasSuffix(suffix) ? String(current.dropLast(suffix.count)) : current
         let type = UTType(filenameExtension: "7z") ?? UTType(importedAs: "org.7-zip.7-zip-archive")
         if newFormat != selected {
-            panel.allowedContentTypes = [seven ? type : .zip]
-            panel.nameFieldStringValue = base + "." + newFormat.rawValue
+            let ext = (newFormat.rawValue as NSString).pathExtension
+            let content = UTType(filenameExtension: ext.isEmpty ? newFormat.rawValue : ext) ?? .data
+            panel.allowedContentTypes = [seven ? type : content]
+            var name = base
+            if let originalName {
+                let plain = (originalName as NSString).deletingPathExtension
+                if newFormat.singleStream && base == plain { name = originalName }
+                if selected.singleStream && !newFormat.singleStream && base == originalName { name = plain }
+            }
+            panel.nameFieldStringValue = name + "." + newFormat.rawValue
             selected = newFormat
             zipMethod.selectItem(at: 0)
             encryptNames.state = .on
@@ -553,7 +579,7 @@ import UniformTypeIdentifiers
 
     func panel(_ sender: Any, validate url: URL) throws {
         if let size = selectedVolumeSize { try CompressionRequest.validateVolumeSize(size, format: selected) }
-        guard url.pathExtension.lowercased() == selected.rawValue else { throw ArchiveIssue.output }
+        guard url.lastPathComponent.lowercased().hasSuffix("." + selected.rawValue) else { throw ArchiveIssue.output }
         if encrypt.state == .on {
             let value = password.stringValue
             try CompressionRequest.validatePassword(value)

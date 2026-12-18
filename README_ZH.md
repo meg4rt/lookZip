@@ -4,7 +4,9 @@
 
 LookZip 是一款原生 macOS 压缩文件管理工具。在 Finder 中选中压缩包，按**空格键**即可通过快速查看（Quick Look）浏览目录。用 LookZip 打开后，可以搜索文件、只提取需要的文件夹、完整解压，或将多个文件和目录打包成 ZIP 或 7z 并校验。
 
-**1.1.0 原生引擎开发候选版** · macOS 13 及以上 · Apple Silicon 与 Intel · 简体中文和英文界面
+**1.1.1 原生引擎开发候选版** · macOS 13 及以上 · Apple Silicon 与 Intel · 简体中文和英文界面
+
+- **1.1.1** 支持创建 TAR、TAR.GZ、TAR.BZ2、TAR.XZ 及单文件 GZIP、BZIP2、XZ。
 
 - **1.1.0** 增加 ZST、LZ4、LZMA、TAR.ZST、TAR.LZ4、JAR、WAR、APK、CAB、CPIO、XAR 和 LHA 的目录读取与解压。
 
@@ -33,8 +35,8 @@ LookZip 是一款原生 macOS 压缩文件管理工具。在 Finder 中选中压
 | ZIP、ZIP64 | 支持 | 支持 |
 | ZipCrypto、AES 加密 ZIP | 在主应用中输入密码 | AES-256 或 ZipCrypto |
 | RAR、RAR5、7z | 原生读取，含加密归档和部分分卷 | 创建 7z |
-| TAR、TAR.GZ / TGZ、TAR.BZ2、TAR.XZ | 支持 | 暂不支持 |
-| GZ、BZ2、XZ | 支持单文件压缩流 | 暂不支持 |
+| TAR、TAR.GZ / TGZ、TAR.BZ2、TAR.XZ | 支持 | 支持 |
+| GZ、BZ2、XZ | 支持单文件压缩流 | 支持 |
 
 按 **⌘N** 选择文件，在 ZIP 保存面板中勾选“使用密码加密”，输入两次密码。默认使用 AES-256。ZipCrypto 安全性较低，仅用于兼容旧软件。两种方式都会显示文件名和目录。输入中至少要有一个非空文件。
 

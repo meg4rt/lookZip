@@ -198,7 +198,20 @@ public struct ExtractionRequest: Sendable {
         return false
     }
 }
-public enum CreationFormat: String, Sendable { case zip, sevenZip = "7z" }
+public enum CreationFormat: String, Sendable, CaseIterable {
+    case zip, sevenZip = "7z", tar, tarGzip = "tar.gz", tarBzip = "tar.bz2", tarXZ = "tar.xz"
+    case gzip = "gz", bzip = "bz2", xz
+    public var singleStream: Bool { self == .gzip || self == .bzip || self == .xz }
+    public var supportsEncryption: Bool { self == .zip || self == .sevenZip }
+    public var label: String {
+        switch self {
+        case .sevenZip: "7z"
+        case .gzip: "GZIP"
+        case .bzip: "BZIP2"
+        default: rawValue.uppercased()
+        }
+    }
+}
 
 public enum ZIPEncryption: String, Sendable, CaseIterable {
     case aes256
@@ -284,7 +297,7 @@ public struct LibArchiveEngine: ArchiveEngine {
     public var capabilities: ArchiveCapabilities {
         .init(
             read: ["zip", "rar", "7z", "tar", "tgz", "gz", "bz2", "xz", "txz", "tbz", "tbz2",
-                   "zst", "tzst", "lz4", "lzma", "jar", "war", "apk", "cab", "cpio", "xar", "lha", "lzh"], write: sevenZipWriter == nil ? ["zip"] : ["zip", "7z"])
+                   "zst", "tzst", "lz4", "lzma", "jar", "war", "apk", "cab", "cpio", "xar", "lha", "lzh"], write: CreationFormat.allCases.filter { $0 != .sevenZip || sevenZipWriter != nil }.map(\.rawValue))
     }
     public static var version: String { String(cString: archive_version_string()) }
 }
