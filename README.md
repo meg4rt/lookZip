@@ -4,7 +4,9 @@
 
 LookZip is a native macOS archive manager. Select an archive in Finder and press **Space** to inspect its directory tree with Quick Look. Open it in LookZip to search for a file, extract one folder, or unpack the entire archive. You can also create and verify ZIP and 7z archives.
 
-**1.0.18 native-engine development candidate** · macOS 13+ · Apple Silicon and Intel · English and Simplified Chinese
+**1.0.19 native-engine development candidate** · macOS 13+ · Apple Silicon and Intel · English and Simplified Chinese
+
+- **1.0.19** Stream split ZIP and 7z output directly into volumes.
 
 - **1.0.18** Added Finder services, smart extraction, batch creation and split archives.
 
@@ -44,7 +46,7 @@ Keep all parts in the same directory. Press **⌘O** or drag one of the files be
 | Byte-split ZIP | `Files.zip.001` | No |
 | Split 7z | `Files.7z.001` | Yes, as `.7z.001`, `.7z.002`, … |
 
-A set can contain up to 256 volumes and 100,000 entries. The minimum volume size is 65,536 bytes. The panel uses decimal units, so enter at least 66 when using KB. ZIP volumes are limited to 4 GB each. Allow roughly twice the final compressed size in free space while LookZip stages the archive and its volumes.
+A set can contain up to 256 volumes and 100,000 entries. The minimum volume size is 65,536 bytes. The panel uses decimal units, so enter at least 66 when using KB. ZIP volumes are limited to 4 GB each. ZIP and 7z write directly to staged volumes, which are published together after verification.
 
 ### Native 7-Zip helper
 

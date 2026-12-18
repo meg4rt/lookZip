@@ -96,7 +96,7 @@ public struct SevenZipProcessRunner: Deflate64Decoder, ProtectedArchiveDecoder, 
         if let size, delivered != size { throw ArchiveIssue.damaged }
     }
 
-    public func createArchive(_ manifest: SevenZipManifest, to output: URL, level: Int, password: String?,
+    public func createArchive(_ manifest: SevenZipManifest, to output: URL, volumeSize: Int64?, level: Int, password: String?,
                               encryptFilenames: Bool, verify: Bool,
                               progress: (SevenZipPhase, Int64) throws -> Void) throws {
         let info = ProcessInfo.processInfo
@@ -118,7 +118,10 @@ public struct SevenZipProcessRunner: Deflate64Decoder, ProtectedArchiveDecoder, 
         var pending = Data()
         var phase: SevenZipPhase?
         var last: Int64 = -1
-        try run(["write", output.path], password: nil, maximum: 128 << 10,
+        if let volumeSize {
+            withUnsafeBytes(of: volumeSize.littleEndian) { header.insert(contentsOf: $0, at: 0) }
+        }
+        try run([volumeSize == nil ? "write" : "volumes", output.path], password: nil, maximum: 128 << 10,
                 request: [header, manifest.records]) { chunk in
             for byte in chunk {
                 guard byte == 10 else {
@@ -245,6 +248,7 @@ public struct SevenZipProcessRunner: Deflate64Decoder, ProtectedArchiveDecoder, 
         case 18: throw ArchiveIssue.unsupported
         case 19: throw ArchiveIssue.passwordOrDamaged
         case 20: throw ArchiveIssue.fileLimit
+        case 21: throw ArchiveIssue.volumeLimit
         default: throw ArchiveIssue.helperFailure
         }
     }

@@ -206,7 +206,7 @@ public enum ZIPEncryption: String, Sendable, CaseIterable {
 public enum SevenZipPhase: Sendable { case writing, verifying }
 
 public protocol SevenZipWriter: Sendable {
-    func createArchive(_ manifest: SevenZipManifest, to output: URL, level: Int, password: String?,
+    func createArchive(_ manifest: SevenZipManifest, to output: URL, volumeSize: Int64?, level: Int, password: String?,
                        encryptFilenames: Bool, verify: Bool,
                        progress: (SevenZipPhase, Int64) throws -> Void) throws
 }

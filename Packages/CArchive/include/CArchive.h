@@ -53,6 +53,9 @@ void archive_entry_set_mtime(struct archive_entry *,time_t,long);
 struct archive *archive_write_new(void);
 int archive_write_set_format_zip(struct archive *);
 int archive_write_set_options(struct archive *,const char *);
+int archive_write_set_bytes_per_block(struct archive *, int);
+int archive_write_open(struct archive *, void *, int (*)(struct archive *, void *),
+                       ssize_t (*)(struct archive *, void *, const void *, size_t), int (*)(struct archive *, void *));
 int archive_write_open_fd(struct archive *,int);
 int archive_write_header(struct archive *,struct archive_entry *);
 ssize_t archive_write_data(struct archive *,const void *,size_t);

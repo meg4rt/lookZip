@@ -380,43 +380,58 @@ extension LibArchiveEngine {
         // Freeze the input manifest before opening the writer. Keep the original URL
         // so that an atomic replacement after the last read is also detected.
         let inputs = InputManifest()
-        func publish() throws -> ArchiveResult {
+        let parts = work.folder.appendingPathComponent("parts", isDirectory: true)
+        if r.volumeSize != nil {
+            try FileManager.default.createDirectory(at: parts, withIntermediateDirectories: false)
+        }
+        func publish(_ entry: URL, zipWriter: VolumeWriter? = nil) throws -> ArchiveResult {
             try Task.checkCancellation()
-            let size = try ArchiveSnapshot.read(tmp).size
-            guard let limit = r.volumeSize, size > limit else {
+            let snapshot = try ArchiveSnapshot.archive(entry)
+            if !snapshot.isMultipart {
                 try inputs.validateAll()
-                return .init(url: try work.commit(tmp, name: r.destination.lastPathComponent, directory: false),
+                return .init(url: try work.commit(entry, name: r.destination.lastPathComponent, directory: false),
                              skipped: skipped, renamed: renamed)
             }
             guard let protectedDecoder else { throw ArchiveIssue.helperUnavailable }
-            guard count <= ProtectedCatalogLimits.entries else { throw ArchiveIssue.helperLimit }
-            let extra: Int64 = r.format == .zip ? 4 : 0
-            guard size <= Int64.max - extra else { throw ArchiveIssue.capacity }
-            let totalBytes = size + extra
-            guard (totalBytes - 1) / limit < 256 else { throw ArchiveIssue.volumeLimit }
-            guard try freeSpace(dir) >= totalBytes else { throw ArchiveIssue.capacity }
-            let folder = work.folder.appendingPathComponent("parts", isDirectory: true)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-            var splitting = Meter(total: totalBytes, notify: progress)
-            let writer = try VolumeWriter(source: tmp, folder: folder, request: r, limit: Int(limit)) { n, name in
-                try splitting.update(n, tr("正在分卷 ", "Splitting ") + name)
-            }
-            let entry = try writer.write(source: tmp, length: Int(size))
-            guard splitting.value == totalBytes else { throw ArchiveIssue.damaged }
+            let totalBytes = try snapshot.packedBytes
             var checking = Meter(total: totalBytes, notify: progress)
-            try writer.verify { n, name in
-                try checking.update(n, tr("正在校验分卷 ", "Verifying volume ") + name)
-            }
-            guard checking.value == totalBytes else { throw ArchiveIssue.damaged }
             let format: ProtectedFormat = r.format == .zip ? .zip : .splitSevenZip
             let catalog = try ProtectedCatalog.open(.init(entry, directoryPassword: r.password),
                                                      format: format, decoder: protectedDecoder)
             guard catalog.items.count == count else { throw ArchiveIssue.damaged }
+            if r.format == .zip {
+                let files = catalog.items.filter { $0.type == .file }
+                guard files.allSatisfy({ $0.size == 0 || $0.encrypted == (r.password != nil) }) else {
+                    throw ArchiveIssue.damaged
+                }
+                if r.verify && !files.isEmpty {
+                    try protectedDecoder.extractMembers(files.map(\.id), from: entry, format: .zip,
+                        password: r.password, size: total) { _ in try Task.checkCancellation() }
+                }
+            }
+            if let zipWriter {
+                try zipWriter.verify { n, part in
+                    try checking.update(n, tr("正在校验分卷 ", "Verifying volume ") + part)
+                }
+            } else {
+                try verifyNumberedParts(snapshot.volumeNames, in: parts) { n, part in
+                    try checking.update(n, tr("正在校验分卷 ", "Verifying volume ") + part)
+                }
+            }
+            guard checking.value == totalBytes else { throw ArchiveIssue.damaged }
+            try snapshot.validate(entry)
             try checking.update(0, tr("分卷校验完成", "Volumes verified"), force: true)
             try inputs.validateAll()
             let name = r.destination.deletingPathExtension().lastPathComponent
-            let group = try work.commit(folder, name: name, directory: true)
+            let group = try work.commit(parts, name: name, directory: true)
             return .init(url: group.appendingPathComponent(entry.lastPathComponent), skipped: skipped, renamed: renamed)
+        }
+        func verifyNumberedParts(_ names: [String], in folder: URL, update: (Int, String) throws -> Void) throws {
+            for part in names {
+                let url = folder.appendingPathComponent(part)
+                let digest = try volumeDigest(url) { n in try update(n, part) }
+                guard try volumeDigest(url, progress: { _ in }) == digest else { throw ArchiveIssue.damaged }
+            }
         }
         var manifest = SevenZipManifest(encrypted: r.password != nil)
         if r.format == .sevenZip {
@@ -439,7 +454,12 @@ extension LibArchiveEngine {
             guard try freeSpace(dir) > 0 else { throw ArchiveIssue.capacity }
             var phase: SevenZipPhase?
             var meter = Meter(total: total, notify: progress)
-            try sevenZipWriter.createArchive(manifest, to: tmp, level: r.level, password: r.password,
+            let base = r.volumeSize == nil ? tmp : parts.appendingPathComponent(r.destination.lastPathComponent)
+            if r.volumeSize != nil {
+                try meter.update(0, tr("正在分卷 ", "Splitting ") + base.lastPathComponent, force: true)
+                try Task.checkCancellation()
+            }
+            try sevenZipWriter.createArchive(manifest, to: base, volumeSize: r.volumeSize, level: r.level, password: r.password,
                                              encryptFilenames: r.encryptFilenames, verify: r.verify) { next, bytes in
                 let changed = phase != next
                 if changed {
@@ -452,8 +472,13 @@ extension LibArchiveEngine {
                 try Task.checkCancellation()
             }
             // The writer reopens the output and checks every name, size, type and encryption flag.
-            guard try ProtectedFormat.detect(tmp) == .sevenZip else { throw ArchiveIssue.damaged }
-            return try publish()
+            var entry = r.volumeSize == nil ? tmp : base.appendingPathExtension("001")
+            if r.volumeSize != nil && !FileManager.default.fileExists(atPath: base.appendingPathExtension("002").path) {
+                try FileManager.default.moveItem(at: entry, to: tmp)
+                entry = tmp
+            }
+            guard try ProtectedFormat.detect(entry) == .sevenZip else { throw ArchiveIssue.damaged }
+            return try publish(entry)
         }
 
         skipped = 0
@@ -484,9 +509,12 @@ extension LibArchiveEngine {
         }
 
         // Own the descriptor even if libarchive enters a fatal state and skips its close callback.
-        let outputFD = open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard outputFD >= 0 else { throw ArchiveIssue.output }
-        var descriptorOpen = true
+        let split = try r.volumeSize.map { limit in
+            try VolumeWriter(folder: parts, request: r, limit: Int(limit)) { _, _ in }
+        }
+        let outputFD = split != nil ? -1 : open(tmp.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard split != nil || outputFD >= 0 else { throw ArchiveIssue.output }
+        var descriptorOpen = outputFD >= 0
         defer { if descriptorOpen { _ = close(outputFD) } }
         guard let writer = archive_write_new() else { throw ArchiveIssue.output }
         var needsClose = false
@@ -504,7 +532,10 @@ extension LibArchiveEngine {
             guard archive_write_set_options(writer, "zip:encryption=\(r.zipEncryption.rawValue)") == 0,
                   archive_write_set_passphrase(writer, password) == 0 else { throw ArchiveIssue.unsupported }
         }
-        guard archive_write_open_fd(writer, outputFD) == 0 else { throw ArchiveIssue.output }
+        if let split {
+            try meter.update(0, tr("正在分卷 ", "Splitting ") + r.destination.lastPathComponent, force: true)
+            try split.openStream(writer)
+        } else if archive_write_open_fd(writer, outputFD) != 0 { throw ArchiveIssue.output }
         needsClose = true
         try walk { url, path, folder, size, date in
             let stamp = try inputs.validate(url, as: path)
@@ -515,21 +546,30 @@ extension LibArchiveEngine {
             archive_entry_set_size(e, size)
             archive_entry_set_perm(e, folder ? 0o755 : 0o644)
             if let date { archive_entry_set_mtime(e, Int(date.timeIntervalSince1970), 0) }
-            guard archive_write_header(writer, e) == 0 else { throw ArchiveIssue.output }
+            split?.beginHeader()
+            guard archive_write_header(writer, e) == 0 else { throw split?.failure ?? ArchiveIssue.output }
+            try split?.endHeader()
             if !folder {
                 try streamInput(url, path, size, stamp) { chunk in
                     guard archive_write_data(writer, chunk.baseAddress, chunk.count) == chunk.count
-                    else { throw ArchiveIssue.output }
+                    else { throw split?.failure ?? ArchiveIssue.output }
                 }
             }
-            guard archive_write_finish_entry(writer) == 0 else { throw ArchiveIssue.output }
+            guard archive_write_finish_entry(writer) == 0 else { throw split?.failure ?? ArchiveIssue.output }
             written += 1
         }
         guard written == count, meter.value == total else { throw ArchiveIssue.changed }
         needsClose = false
-        guard archive_write_close(writer) == 0 else { throw ArchiveIssue.output }
-        descriptorOpen = false
-        guard close(outputFD) == 0 else { throw ArchiveIssue.output }
+        split?.beginDirectory()
+        guard archive_write_close(writer) == 0 else { throw split?.failure ?? ArchiveIssue.output }
+        if let split {
+            let last = try split.finishStream()
+            if try ArchiveSnapshot.archive(last).isMultipart { return try publish(last, zipWriter: split) }
+            try FileManager.default.moveItem(at: last, to: tmp)
+        } else {
+            descriptorOpen = false
+            guard close(outputFD) == 0 else { throw ArchiveIssue.output }
+        }
         try meter.update(0, tr("正在校验…", "Verifying…"), force: true)
         // Never publish plaintext or downgrade the algorithm, even for directory-only verification.
         if r.password != nil {
@@ -556,6 +596,6 @@ extension LibArchiveEngine {
             return true
         }) {}
         guard checked == count else { throw ArchiveIssue.damaged }
-        return try publish()
+        return try publish(tmp)
     }
 }

@@ -181,19 +181,109 @@ Z7_COM7F_IMF(Input::Read(void *data, UInt32 size, UInt32 *processed)) {
     return S_OK;
 }
 
+// Virtual seekable file backed by numbered parts. Only the active part is open.
+struct Parts {
+    std::string prefix;
+    UInt64 limit, length = 0, cursor = 0;
+    unsigned count = 0, current = 0;
+    Descriptor active{-1};
+    Parts(const char *path, UInt64 size): prefix(path), limit(size) {}
+    std::string path(unsigned i) const {
+        char suffix[16];
+        snprintf(suffix, sizeof(suffix), ".%03u", i);
+        return prefix + suffix;
+    }
+    HRESULT error() {
+        if (errno == ENOSPC || errno == EDQUOT) failure = Capacity;
+        return E_FAIL;
+    }
+    HRESULT closePart() {
+        current = 0;
+        return active.fd < 0 || !active.finish() ? S_OK : error();
+    }
+    HRESULT select(unsigned i) {
+        if (!i || i > 256) { failure = 21; return E_FAIL; }
+        if (current == i) return S_OK;
+        if (closePart() != S_OK || i > count + 1) return E_FAIL;
+        int flags = O_RDWR | O_CLOEXEC | O_NOFOLLOW;
+        if (i > count) flags |= O_EXCL | O_CREAT;
+        active.fd = open(path(i).c_str(), flags, 0600);
+        if (active.fd < 0) return error();
+        current = i;
+        count = std::max(count, i);
+        return S_OK;
+    }
+    HRESULT resize(UInt64 n) {
+        if (n > INT64_MAX || (n && (n - 1) / limit >= 256)) { failure = 21; return E_FAIL; }
+        unsigned wanted = n ? unsigned((n - 1) / limit + 1) : 0;
+        if (closePart() != S_OK) return E_FAIL;
+        while (count > wanted) {
+            if (unlink(path(count).c_str())) return error();
+            --count;
+        }
+        for (unsigned i = count ? count : 1; i <= wanted; ++i) {
+            if (select(i) != S_OK) return E_FAIL;
+            if (ftruncate(active.fd, off_t(i == wanted ? n - (i - 1) * limit : limit))) return error();
+        }
+        length = n;
+        return S_OK;
+    }
+    HRESULT seek(Int64 delta, UInt32 origin, UInt64 *out) {
+        Int64 pos;
+        if (origin > 2 || __builtin_add_overflow(Int64(origin == 2 ? length : origin ? cursor : 0), delta, &pos)
+            || pos < 0) return E_INVALIDARG;
+        cursor = UInt64(pos);
+        if (out) *out = cursor;
+        return S_OK;
+    }
+    HRESULT transfer(void *data, UInt32 size, UInt32 *processed, bool writeMode) {
+        if (processed) *processed = 0;
+        if (!size || (!writeMode && cursor >= length)) return S_OK;
+        if (cursor / limit >= 256) { failure = 21; return E_FAIL; }
+        if (writeMode && cursor > length && resize(cursor) != S_OK) return E_FAIL;
+        if (select(unsigned(cursor / limit + 1)) != S_OK) return E_FAIL;
+        const auto pos = cursor % limit;
+        size_t bytes = size_t(std::min<UInt64>(size, limit - pos));
+        if (!writeMode) bytes = size_t(std::min<UInt64>(bytes, length - cursor));
+        ssize_t done;
+        do { done = writeMode ? pwrite(active.fd, data, bytes, off_t(pos))
+                              : pread(active.fd, data, bytes, off_t(pos)); } while (done < 0 && errno == EINTR);
+        if (done <= 0) return error();
+        cursor += UInt64(done);
+        length = std::max(length, cursor);
+        if (processed) *processed = UInt32(done);
+        return S_OK;
+    }
+};
+Z7_CLASS_IMP_IInStream(PartsInput)
+    Parts &parts;
+public:
+    explicit PartsInput(Parts &p): parts(p) { parts.cursor = 0; }
+};
+Z7_COM7F_IMF(PartsInput::Seek(Int64 d, UInt32 o, UInt64 *p)) { return parts.seek(d,o,p); }
+Z7_COM7F_IMF(PartsInput::Read(void *d, UInt32 n, UInt32 *p)) {
+    try { return parts.transfer(d,n,p,false); } catch (...) { return E_OUTOFMEMORY; }
+}
+
 class Output final: public IOutStream, public CMyUnknownImp {
     Z7_IFACES_IMP_UNK_2(ISequentialOutStream, IOutStream)
 public:
     Descriptor file;
-    explicit Output(Descriptor &&fd): file(std::move(fd)) {}
+    Parts *parts;
+    explicit Output(Descriptor &&fd, Parts *p = nullptr): file(std::move(fd)), parts(p) {}
 };
 Z7_COM7F_IMF(Output::Seek(Int64 offset, UInt32 origin, UInt64 *position)) {
-    return file.seek(offset, origin, position);
+    return parts ? parts->seek(offset, origin, position) : file.seek(offset, origin, position);
 }
 Z7_COM7F_IMF(Output::SetSize(UInt64 size)) {
+    if (parts) { try { return parts->resize(size); } catch (...) { return E_OUTOFMEMORY; } }
     return ftruncate(file.fd, size) == 0 ? S_OK : E_FAIL;
 }
 Z7_COM7F_IMF(Output::Write(const void *data, UInt32 size, UInt32 *processed)) {
+    if (parts) {
+        try { return parts->transfer(const_cast<void *>(data), size, processed, true); }
+        catch (...) { return E_OUTOFMEMORY; }
+    }
     if (processed) *processed = 0;
     ssize_t n;
     do { n = write(file.fd, data, size); } while (n < 0 && errno == EINTR);
@@ -308,7 +398,7 @@ Z7_COM7F_IMF(OpenCallback::CryptoGetTextPassword(BSTR *password)) {
     return request.hidden ? StringToBstr(request.password, password) : E_ABORT;
 }
 
-int create(const Request &r, const char *path) {
+int create(const Request &r, const char *path, Parts *parts = nullptr) {
     CMyComPtr<IOutArchive> writer;
     if (CreateObject(&format7z, &IID_IOutArchive, (void **)&writer) != S_OK) return OutputError;
     CMyComPtr<ISetProperties> props;
@@ -317,22 +407,26 @@ int create(const Request &r, const char *path) {
     auto method = L"LZMA2:d=" + std::to_wstring(r.dictionary) + L"m";
     CPropVariant values[] = {r.level, method.c_str(), r.threads, L"64m", r.hidden};
     if (props->SetProperties(names, values, 5) != S_OK) return BadRequest;
-    Descriptor fd(open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
-    if (fd.fd < 0) return errno == ENOSPC ? Capacity : OutputError;
-    auto *sink = new Output(std::move(fd));
+    Descriptor fd(parts ? -1 : open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600));
+    if (!parts && fd.fd < 0) return errno == ENOSPC ? Capacity : OutputError;
+    auto *sink = new Output(std::move(fd), parts);
     CMyComPtr<IOutStream> out = sink;
     CMyComPtr<IArchiveUpdateCallback> cb = new Update(r);
     const HRESULT result = writer->UpdateItems(out, UInt32(r.items.size()), cb);
-    if (sink->file.finish() || result != S_OK) return failure;
+    if ((parts ? parts->closePart() != S_OK : sink->file.finish() != 0) || result != S_OK) return failure;
     return 0;
 }
 
-int verify(const Request &r, const char *path) {
+int verify(const Request &r, const char *path, Parts *parts = nullptr) {
     CMyComPtr<IInArchive> reader;
     if (CreateObject(&format7z, &IID_IInArchive, (void **)&reader) != S_OK) return VerificationError;
-    Descriptor fd(open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
-    if (fd.fd < 0) return VerificationError;
-    CMyComPtr<IInStream> stream = new Input(std::move(fd), nullptr);
+    CMyComPtr<IInStream> stream;
+    if (parts) stream = new PartsInput(*parts);
+    else {
+        Descriptor fd(open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
+        if (fd.fd < 0) return VerificationError;
+        stream = new Input(std::move(fd), nullptr);
+    }
     auto *opener = new OpenCallback(r);
     CMyComPtr<IArchiveOpenCallback> op = opener;
     auto *checker = new Check(r);
@@ -378,6 +472,14 @@ int main(int argc, char **argv) {
     try {
         if (argc == 2 && (!strcmp(argv[1], "read-list") || !strcmp(argv[1], "read-extract")))
             return readArchive(!strcmp(argv[1], "read-extract"));
+        if (argc == 3 && !strcmp(argv[1], "volumes")) {
+            auto limit = number<UInt64>();
+            if (limit < 65536 || limit > INT64_MAX) return BadRequest;
+            Parts parts(argv[2], limit);
+            Request request;
+            const int result = create(request, argv[2], &parts);
+            return result ? result : verify(request, argv[2], &parts);
+        }
         if (argc == 3 && !strcmp(argv[1], "write")) {
             Request request;
             const int result = create(request, argv[2]);

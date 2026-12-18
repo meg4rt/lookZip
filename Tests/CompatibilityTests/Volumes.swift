@@ -290,3 +290,22 @@ func volumeWriteLargeZIP64() async throws {
         try Fixture().run(cli, ["t", "-bso0", "--", entry.path])
     }
 }
+
+@Test(.enabled(if: tool != nil), arguments: [CreationFormat.zip, .sevenZip])
+func volumeWriteWithoutWholeArchive(format: CreationFormat) async throws {
+    let f = try Fixture()
+    let engine = try volumeEngine()
+    let data = payload()
+    try data.write(to: f.url("data"))
+    let root = f.root
+    let entry = try await engine.create(request: .init([f.url("data")], to: f.url("sample." + format.rawValue),
+        format: format, volumeSize: 65536)) { p in
+        guard p.name.hasPrefix(tr("正在校验分卷 ", "Verifying volume ")) else { return }
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
+        for name in names where name.hasPrefix(".lookzip-") {
+            let stage = root.appendingPathComponent(name)
+            #expect(!FileManager.default.fileExists(atPath: stage.appendingPathComponent("archive." + format.rawValue).path))
+        }
+    }
+    #expect(try ArchiveSnapshot.archive(entry.url).volumeNames.count == 4)
+}

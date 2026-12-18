@@ -1,10 +1,11 @@
+import CArchive
 import CryptoKit
 import Darwin
 import Foundation
 
 /// All parts live in a private directory until a single exclusive directory rename.
 final class VolumeWriter {
-    private let input: FileHandle
+    private let input: FileHandle?
     private let folder: URL
     private let request: CompressionRequest
     private let limit: Int
@@ -17,9 +18,9 @@ final class VolumeWriter {
     private var consumed = 0
     private let report: (Int, String) throws -> Void
 
-    init(source: URL, folder: URL, request: CompressionRequest, limit: Int,
+    init(source: URL? = nil, folder: URL, request: CompressionRequest, limit: Int,
          report: @escaping (Int, String) throws -> Void) throws {
-        self.input = try FileHandle(forReadingFrom: source)
+        self.input = try source.map { try FileHandle(forReadingFrom: $0) }
         self.folder = folder
         self.request = request
         try CompressionRequest.validateVolumeSize(Int64(limit), format: request.format)
@@ -74,7 +75,7 @@ final class VolumeWriter {
     }
 
     private func read(_ n: Int) throws -> Data {
-        guard n > 0, let data = try input.read(upToCount: n), data.count == n else { throw ArchiveIssue.damaged }
+        guard n > 0, let data = try input?.read(upToCount: n), data.count == n else { throw ArchiveIssue.damaged }
         consumed += n
         return data
     }
@@ -116,6 +117,100 @@ final class VolumeWriter {
         guard directory.directoryOffset >= consumed else { throw ArchiveIssue.damaged }
         try reserve(directory.directoryOffset - consumed)
         try copy(to: directory.directoryOffset)
+        try finishDirectory(locations, read: read, remaining: { length - consumed })
+    }
+
+    private enum Phase { case header, data, directory }
+    private var phase = Phase.header
+    private var locations = [(disk: Int, offset: Int)]()
+    private var metadata = Data()
+    private(set) var failure: Error?
+
+    func openStream(_ writer: OpaquePointer) throws {
+        try nextPart()
+        try emit(Data([80,75,7,8]))
+        guard archive_write_set_bytes_per_block(writer, 0) == 0,
+              archive_write_open(writer, Unmanaged.passUnretained(self).toOpaque(), nil, { _, opaque, ptr, count in
+                  guard let opaque, let ptr else { return -1 }
+                  let sink = Unmanaged<VolumeWriter>.fromOpaque(opaque).takeUnretainedValue()
+                  guard sink.failure == nil else { return -1 }
+                  do {
+                      try autoreleasepool { try sink.receive(Data(bytes: ptr, count: count)) }
+                      return count
+                  } catch { sink.failure = error; return -1 }
+              }, nil) == 0 else { throw ArchiveIssue.output }
+    }
+
+    private func receive(_ bytes: Data) throws {
+        try Task.checkCancellation()
+        if phase != .data {
+            guard metadata.count + bytes.count <= 32 << 20 else { throw ArchiveIssue.helperLimit }
+            metadata.append(bytes)
+            return
+        }
+        // With zero block buffering, libarchive emits a descriptor as one write.
+        if bytes.count == 16 || bytes.count == 24 { try reserve(bytes.count) }
+        var i = 0
+        while i < bytes.count {
+            if offset == limit { try nextPart() }
+            let n = min(limit - offset, bytes.count - i, 1 << 20)
+            try emit(bytes.subdata(in: i..<i+n))
+            i += n
+        }
+    }
+
+    func beginHeader() { phase = .header }
+    func endHeader() throws {
+        guard try metadata.long(0) == 0x04034b50 else { throw ArchiveIssue.damaged }
+        try reserve(metadata.count)
+        locations.append((disk, offset))
+        try emit(metadata)
+        metadata.removeAll(keepingCapacity: true)
+        phase = .data
+    }
+    func beginDirectory() { phase = .directory }
+
+    func finishStream() throws -> URL {
+        if let failure { throw failure }
+        let last = folder.appendingPathComponent(request.destination.lastPathComponent)
+        if disk == 0 && offset - 4 + metadata.count <= limit {
+            // No split. Remove the four reserved marker bytes in place, keeping
+            // libarchive's original single-disk central directory unchanged.
+            try closePart()
+            let file = try FileHandle(forUpdating: parts[0])
+            defer { try? file.close() }
+            var pos = 0
+            while pos < offset - 4 {
+                try Task.checkCancellation()
+                try autoreleasepool {
+                    try file.seek(toOffset: UInt64(pos + 4))
+                    let n = min(1 << 20, offset - 4 - pos)
+                    guard let bytes = try file.read(upToCount: n), bytes.count == n else { throw ArchiveIssue.damaged }
+                    try file.seek(toOffset: UInt64(pos))
+                    try file.write(contentsOf: bytes)
+                    pos += n
+                }
+            }
+            try file.seek(toOffset: UInt64(pos))
+            try file.write(contentsOf: metadata)
+            try file.close()
+        } else {
+            var cursor = 0
+            func read(_ n: Int) throws -> Data {
+                guard n >= 0, n <= metadata.count - cursor else { throw ArchiveIssue.damaged }
+                defer { cursor += n }
+                return metadata.subdata(in: cursor..<cursor+n)
+            }
+            try finishDirectory(locations, read: read, remaining: { metadata.count - cursor })
+            try closePart()
+        }
+        try FileManager.default.moveItem(at: parts[disk], to: last)
+        parts[disk] = last
+        return last
+    }
+
+    private func finishDirectory(_ locations: [(disk: Int, offset: Int)], read: (Int) throws -> Data,
+                                 remaining: () -> Int) throws {
         var firstDisk = 0, firstOffset = 0, entriesOnDisk = 0
         for (i, location) in locations.enumerated() {
             try autoreleasepool {
@@ -134,7 +229,7 @@ final class VolumeWriter {
                 entriesOnDisk += 1
             }
         }
-        let footerSize = length - consumed
+        let footerSize = remaining()
         guard footerSize == 22 || footerSize == 98 else { throw ArchiveIssue.damaged }
         var footer = try read(footerSize)
         let previous = disk
@@ -162,7 +257,7 @@ final class VolumeWriter {
     }
 
     func write(source: URL, length: Int) throws -> URL {
-        defer { try? input.close(); try? output?.close() }
+        defer { try? input?.close(); try? output?.close() }
         try nextPart()
         if request.format == .zip {
             try splitZIP(source, length: length)
@@ -224,4 +319,18 @@ private extension Data {
         }
         throw ArchiveIssue.damaged
     }
+}
+
+func volumeDigest(_ url: URL, progress: (Int) throws -> Void) throws -> SHA256.Digest {
+    let handle = try FileHandle(forReadingFrom: url)
+    defer { try? handle.close() }
+    var digest = SHA256()
+    while try autoreleasepool(invoking: {
+        try Task.checkCancellation()
+        guard let block = try handle.read(upToCount: 1 << 20), !block.isEmpty else { return false }
+        digest.update(data: block)
+        try progress(block.count)
+        return true
+    }) {}
+    return digest.finalize()
 }
