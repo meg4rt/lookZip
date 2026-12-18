@@ -348,14 +348,20 @@ import UniformTypeIdentifiers
     let level = NSPopUpButton()
     let sfx = NSButton(checkboxWithTitle: tr("创建 Windows 自解压文件（未签名 .exe）", "Windows self-extractor (unsigned .exe)"), target: nil, action: nil)
     private var previousSFX = false
-    let smart = NSButton(checkboxWithTitle: tr("智能分卷（独立 ZIP，两次压缩）", "Independent ZIPs (two passes)"), target: nil, action: nil)
+    enum SplitMode: Int { case off, standard, independent }
+    let splitMode = NSSegmentedControl(labels: [tr("不分卷", "Off"), tr("普通分卷", "Standard"),
+                                              tr("智能分卷", "Smart ZIP")],
+                                       trackingMode: .selectOne, target: nil, action: nil)
+    private let modeRow = NSStackView()
+    private var mode: SplitMode {
+        guard volume.isEnabled else { return .off }
+        return SplitMode(rawValue: splitMode.selectedSegment) ?? .off
+    }
     let volume = NSPopUpButton()
     let customVolume = NSTextField()
     let volumeUnit = NSPopUpButton()
     private let volumeRow = NSStackView()
-    private let volumeHint = NSTextField(wrappingLabelWithString: tr(
-        "多卷将存入同名文件夹。未超过上限时只保存单个压缩包。",
-        "Volumes go in a new folder. Archives within the limit stay in one file."))
+    private let volumeHint = NSTextField(wrappingLabelWithString: "")
     private let presets: [Int64] = [100, 500, 1000, 2000, 4000]
     let filter = NSButton(checkboxWithTitle: tr("忽略系统冗余文件", "Exclude macOS metadata"), target: nil, action: nil)
     let verify = NSButton(checkboxWithTitle: tr("完整读取校验", "Verify all contents"), target: nil, action: nil)
@@ -400,7 +406,13 @@ import UniformTypeIdentifiers
         format.autoenablesItems = false
         format.target = self
         format.action = #selector(update)
-        volume.addItems(withTitles: [tr("不分卷", "Off"), "100 MB", "500 MB", "1 GB", "2 GB", "4 GB", tr("自定义", "Custom")])
+        splitMode.selectedSegment = SplitMode.off.rawValue
+        splitMode.target = self
+        splitMode.action = #selector(update)
+        splitMode.setAccessibilityLabel(tr("分卷方式", "Split mode"))
+        modeRow.addArrangedSubview(NSTextField(labelWithString: tr("分卷方式", "Split mode")))
+        modeRow.addArrangedSubview(splitMode)
+        volume.addItems(withTitles: ["100 MB", "500 MB", "1 GB", "2 GB", "4 GB", tr("自定义", "Custom")])
         volume.target = self
         volume.action = #selector(update)
         volume.isEnabled = enableSevenZip
@@ -448,7 +460,7 @@ import UniformTypeIdentifiers
     private func layoutOptions(seven: Bool, encrypted: Bool) {
         let inset: CGFloat = 20
         let indent: CGFloat = 22
-        let custom = volume.indexOfSelectedItem == presets.count + 1
+        let custom = mode != .off && volume.indexOfSelectedItem == presets.count
         for field in [customVolume, volumeUnit] as [NSControl] {
             if custom && field.superview == nil { volumeRow.addArrangedSubview(field) }
             if !custom && field.superview != nil {
@@ -457,7 +469,7 @@ import UniformTypeIdentifiers
             }
         }
         let width = max(320, ceil(header.fittingSize.width), ceil(methodRow.fittingSize.width) + indent,
-                        ceil(volumeRow.fittingSize.width))
+                        ceil(volumeRow.fittingSize.width), ceil(modeRow.fittingSize.width))
         volumeHint.preferredMaxLayoutWidth = width
         hint.preferredMaxLayoutWidth = width
         notice.preferredMaxLayoutWidth = width
@@ -468,9 +480,14 @@ import UniformTypeIdentifiers
         }
         if seven { rows.append(sfx) }
         if volume.isEnabled {
-            rows.append(volumeRow)
-            if volume.indexOfSelectedItem > 0 {
-                if !seven { rows.append(smart) }
+            rows.append(modeRow)
+            if mode != .off {
+                rows.append(volumeRow)
+                volumeHint.stringValue = mode == .independent
+                    ? tr("每个 ZIP 都能独立解压。需压缩两次，单个文件超限时会停止。",
+                         "Each ZIP opens independently. Two passes are needed. Oversized files stop the job.")
+                    : tr("解压时请将所有分卷放在同一文件夹。未超限时保存为单个文件。",
+                         "Keep all parts together. Archives within the limit stay in one file.")
                 rows.append(volumeHint)
             }
         }
@@ -541,6 +558,10 @@ import UniformTypeIdentifiers
         if !seven { sfx.state = .off }
         let windows = seven && sfx.state == .on
         volume.isEnabled = supportsVolumes && newFormat.supportsEncryption && !windows
+        if newFormat != selected || windows {
+            splitMode.selectedSegment = SplitMode.off.rawValue
+        }
+        splitMode.setEnabled(newFormat == .zip, forSegment: SplitMode.independent.rawValue)
         if !newFormat.supportsEncryption { encrypt.state = .off }
         let current = panel.nameFieldStringValue
         let suffix = "." + (previousSFX ? "exe" : selected.rawValue)
@@ -574,8 +595,8 @@ import UniformTypeIdentifiers
 
     private var selectedVolumeSize: Int64? {
         let n = volume.indexOfSelectedItem
-        guard volume.isEnabled, n > 0 else { return nil }
-        if n <= presets.count { return presets[n - 1] * 1_000_000 }
+        guard mode != .off, n >= 0 else { return nil }
+        if n < presets.count { return presets[n] * 1_000_000 }
         let text = customVolume.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let amount = Int64(text), amount > 0 else { return 0 }
         let unit: Int64 = [1_000, 1_000_000, 1_000_000_000][volumeUnit.indexOfSelectedItem]
@@ -602,6 +623,6 @@ import UniformTypeIdentifiers
                            password: encrypt.state == .on ? password.stringValue : nil,
                            zipEncryption: zipMethod.indexOfSelectedItem == 1 ? .zipCrypto : .aes256,
                            encryptFilenames: encryptNames.state == .on, volumeSize: selectedVolumeSize,
-                           smartVolumes: selected == .zip && selectedVolumeSize != nil && smart.state == .on, windowsSFX: previousSFX)
+                           smartVolumes: selected == .zip && mode == .independent, windowsSFX: previousSFX)
     }
 }

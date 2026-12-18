@@ -24,3 +24,19 @@ import Testing
         try plist("LookZipPreview/LookZipPreview.entitlements")["com.apple.security.app-sandbox"] as? Bool
             == true)
 }
+
+@Test func finderArchiveAliases() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent()
+    let plist = try PropertyListSerialization.propertyList(
+        from: Data(contentsOf: root.appendingPathComponent("LookZipPreview/Info.plist")), format: nil) as? [String: Any]
+    let ext = plist?["NSExtension"] as? [String: Any]
+    let attrs = ext?["NSExtensionAttributes"] as? [String: Any]
+    let ids = try #require(attrs?["QLSupportedContentTypes"] as? [String])
+    for id in ["public.archive.apk", "com.android.package-archive", "com.sun.web-application-archive",
+               "com.facebook.zstandard-archive", "com.facebook.zstandard-tar-archive", "public.lz4-archive",
+               "com.microsoft.cab", "public.archive.lha", "cx.c3.lha-archive", "public.zip-archive.first-part"] {
+        #expect(ids.contains(id))
+    }
+    #expect(Set(ids).count == ids.count)
+}

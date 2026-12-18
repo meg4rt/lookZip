@@ -4,7 +4,9 @@
 
 LookZip is a native macOS archive manager. Select an archive in Finder and press **Space** to inspect its directory tree with Quick Look. Open it in LookZip to search for a file, extract one folder, or unpack the entire archive. You can also create and verify ZIP and 7z archives.
 
-**1.1.3 native-engine development candidate** · macOS 13+ · Apple Silicon and Intel · English and Simplified Chinese
+**1.1.4 native-engine development candidate** · macOS 13+ · Apple Silicon and Intel · English and Simplified Chinese
+
+- **1.1.4** Match Finder file types for APK and other archives. The ZIP save panel now shows Off, Standard and Smart ZIP up front.
 
 - **1.1.3** Batch and resource checks, safer smart extraction and multi-selection handling. Open multipart RAR files in the main app.
 
@@ -48,7 +50,7 @@ Encrypted 7z and common encrypted RAR4/RAR5 samples, selected split archives, in
 
 ### Split archives in the current source build
 
-Press **⌘N**, select files or folders, choose **ZIP** or **7z**, and select a preset or a custom integer under **Volume size**. Password protection works with both formats. Splitting is off by default. If the compressed archive fits in one volume, LookZip saves a single file. Otherwise it saves all volumes in a new folder named after the archive and adds a number if that name is taken.
+Press **⌘N**, select files or folders, choose **ZIP** or **7z**, choose **Standard** or **Smart ZIP** under **Split mode**, then set **Volume size** (default 100 MB). Smart ZIP creates independently readable ZIP files. Password protection works with both formats. Splitting is off by default. If the compressed archive fits in one volume, LookZip saves a single file. Otherwise it saves all volumes in a new folder named after the archive and adds a number if that name is taken.
 
 Keep all parts in the same directory. Press **⌘O** or drag one of the files below into LookZip to browse the archive, extract selected items, or extract everything. Quick Look can read a split ZIP directory from its final .zip if metadata is accessible. If Finder restricts sibling volumes, open the set in LookZip.
 

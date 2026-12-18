@@ -41,6 +41,16 @@
 				<string>public.cpio-archive</string>
 				<string>com.apple.xar-archive</string>
 				<string>app.lookzip.lha-archive</string>
+				<string>public.archive.apk</string>
+				<string>com.google.android.package-archive</string>
+				<string>com.sun.web-application-archive</string>
+				<string>com.facebook.zstandard-archive</string>
+				<string>com.facebook.zstandard-tar-archive</string>
+				<string>public.lz4-archive</string>
+				<string>com.microsoft.cab</string>
+				<string>public.archive.lha</string>
+				<string>cx.c3.lha-archive</string>
+				<string>public.zip-archive.first-part</string>
 			</array>
 		</dict>
 	</array>
@@ -62,9 +72,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.1.3</string>
+	<string>1.1.4</string>
 	<key>CFBundleVersion</key>
-	<string>33</string>
+	<string>34</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.utilities</string>
 	<key>LSMinimumSystemVersion</key>

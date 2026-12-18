@@ -124,10 +124,11 @@ import Testing
     let target = URL(fileURLWithPath: "/tmp/test.zip")
     let accessory = try #require(panel.accessoryView)
     #expect(options.request([], target: target).volumeSize == nil)
-    options.volume.selectItem(at: 3)
+    options.splitMode.selectedSegment = 1
+    options.volume.selectItem(at: 2)
     options.update()
     #expect(options.request([], target: target).volumeSize == 1_000_000_000)
-    options.volume.selectItem(at: 6)
+    options.volume.selectItem(at: 5)
     options.update()
     options.volumeUnit.selectItem(at: 0)
     for bad in ["", "0", "-1", "65", "1.5", "9223372036854775807"] {
@@ -144,6 +145,8 @@ import Testing
     try options.panel(panel, validate: target)
     #expect(options.request([], target: target).volumeSize == 128000)
     options.format.selectItem(at: 1)
+    options.update()
+    options.splitMode.selectedSegment = 1
     options.encrypt.state = .on
     options.update()
     accessory.layoutSubtreeIfNeeded()
@@ -153,7 +156,7 @@ import Testing
         #expect(rect.width >= 30 && rect.height > 10)
     }
     #expect(options.request([], target: target).volumeSize == 128000)
-    options.volume.selectItem(at: 0)
+    options.splitMode.selectedSegment = 0
     options.update()
     #expect(!options.customVolume.isDescendant(of: accessory))
     #expect(options.request([], target: target).volumeSize == nil)
@@ -182,7 +185,8 @@ import Testing
     let options = CreationOptions(panel: panel, enableSevenZip: true)
     defer { options.detach() }
     options.format.selectItem(at: 1)
-    options.volume.selectItem(at: 2)
+    options.update()
+    options.splitMode.selectedSegment = 1
     options.update()
     options.sfx.state = .on
     try #require(options.sfx.sendAction(options.sfx.action, to: options.sfx.target))
@@ -193,4 +197,35 @@ import Testing
     options.update()
     #expect(panel.nameFieldStringValue == "sample.zip")
     #expect(options.sfx.state == .off)
+}
+
+@MainActor @Test func smartModeVisibleWithoutSelectingASize() throws {
+    let panel = NSSavePanel()
+    panel.nameFieldStringValue = "bundle.zip"
+    let options = CreationOptions(panel: panel, enableSevenZip: true)
+    defer { options.detach() }
+    let view = try #require(panel.accessoryView)
+    let control = options.splitMode
+    let target = URL(fileURLWithPath: "/tmp/bundle.zip")
+    #expect(control.isDescendant(of: view))
+    #expect(control.isEnabled(forSegment: 2))
+    #expect(control.label(forSegment: 2) == tr("智能分卷", "Smart ZIP"))
+    #expect(!options.volume.isDescendant(of: view))
+    for segment in [2, 1, 0] {
+        control.selectedSegment = segment
+        try #require(control.sendAction(control.action, to: control.target))
+        let request = options.request([], target: target)
+        #expect(request.smartVolumes == (segment == 2))
+        #expect(request.volumeSize == (segment == 0 ? nil : 100_000_000))
+        #expect(options.volume.isDescendant(of: view) == (segment != 0))
+        view.layoutSubtreeIfNeeded()
+        let bounds = control.convert(control.bounds, to: view)
+        #expect(bounds.width > 100 && bounds.maxX <= view.bounds.width - 16)
+    }
+    control.selectedSegment = 2
+    options.format.selectItem(at: 1)
+    options.update()
+    #expect(!control.isEnabled(forSegment: 2))
+    #expect(options.request([], target: target).volumeSize == nil)
+    #expect(!options.request([], target: target).smartVolumes)
 }
