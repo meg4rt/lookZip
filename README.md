@@ -4,7 +4,9 @@
 
 LookZip is a native macOS archive manager. Select an archive in Finder and press **Space** to inspect its directory tree with Quick Look. Open it in LookZip to search for a file, extract one folder, or unpack the entire archive. You can also create and verify ZIP and 7z archives.
 
-**1.1.5 native-engine development candidate** · macOS 13+ · Apple Silicon and Intel · English and Simplified Chinese
+**1.1.6 native-engine development candidate** · macOS 13+ · Apple Silicon and Intel · English and Simplified Chinese
+
+- **1.1.6** Choose Separate archives for a single folder to archive each top-level item. By default the folder stays together.
 
 - **1.1.5** Choose Separate archives after selecting or dropping multiple items in the app. The default remains one combined archive.
 

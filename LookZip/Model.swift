@@ -217,8 +217,8 @@ import UniformTypeIdentifiers
             self.savePanel = nil
             guard response == .OK, let target = panel.url, !self.running else { return }
             panel.orderOut(nil)
-            if let requests = options.separateRequests(urls, target: target) {
-                self.startSeparate(requests)
+            if let plan = options.separatePlan(urls, target: target) {
+                self.startSeparate(plan)
                 return
             }
             let request = options.request(urls, target: target)
@@ -227,7 +227,7 @@ import UniformTypeIdentifiers
             }
         }
     }
-    private func startSeparate(_ requests: [CompressionRequest]) {
+    private func startSeparate(_ plan: SeparateCompressionPlan) {
         let coordinator = BatchTaskCoordinator()
         batchCoordinator = coordinator
         running = true
@@ -235,7 +235,20 @@ import UniformTypeIdentifiers
         let id = UUID()
         transferID = id
         operation = Task { [weak self] in
-            let outputs = await coordinator.compress(requests)
+            let outputs: [URL]
+            do {
+                let requests = try await plan.requests()
+                try Task.checkCancellation()
+                outputs = await coordinator.compress(requests)
+            } catch {
+                guard let self, transferID == id else { return }
+                batchCoordinator = nil
+                operation = nil
+                running = false
+                status = ""
+                if !Task.isCancelled { NSAlert(error: error).runModal() }
+                return
+            }
             guard let self, transferID == id else { return }
             batchCoordinator = nil
             operation = nil
@@ -371,6 +384,7 @@ import UniformTypeIdentifiers
     private let formats: [CreationFormat]
     private let allowsRaw: Bool
     private let inputCount: Int
+    private let expandSingleFolder: Bool
     private let originalName: String?
     private let supportsVolumes: Bool
     let format = NSPopUpButton()
@@ -423,13 +437,22 @@ import UniformTypeIdentifiers
         formats = CreationFormat.allCases.filter { $0 != .sevenZip || enableSevenZip }
         supportsVolumes = enableSevenZip
         inputCount = inputs.count
+        let info = inputs.count == 1 ? try? inputs[0].resourceValues(forKeys: [
+            .isDirectoryKey, .isPackageKey, .isSymbolicLinkKey
+        ]) : nil
+        expandSingleFolder = info?.isDirectory == true && info?.isPackage != true && info?.isSymbolicLink != true
         originalName = inputs.count == 1 ? inputs.first?.lastPathComponent : nil
         allowsRaw = !inputs.contains { $0.hasDirectoryPath || (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
         super.init()
         self.panel = panel
+        separate.isEnabled = inputCount > 1 || expandSingleFolder
+        if expandSingleFolder {
+            separate.title = tr("分别压缩文件夹内的第一层项目", "Archive top-level items separately")
+            original.title = tr("保存到所选文件夹内", "Save inside the selected folder")
+        }
         separate.target = self
         separate.action = #selector(update)
-        original.state = .on
+        original.state = expandSingleFolder ? .off : .on
         format.addItems(withTitles: formats.map(\.label))
         format.autoenablesItems = false
         format.target = self
@@ -502,7 +525,7 @@ import UniformTypeIdentifiers
         hint.preferredMaxLayoutWidth = width
         notice.preferredMaxLayoutWidth = width
         var rows: [NSView] = [header]
-        if inputCount > 1 {
+        if inputCount > 0 {
             rows.append(separate)
             if separate.state == .on { rows.append(original) }
         }
@@ -577,6 +600,7 @@ import UniformTypeIdentifiers
 
     @objc func update() {
         guard let panel else { return }
+        panel.prompt = separate.state == .on ? tr("分别压缩", "Compress Separately") : tr("保存", "Save")
         let raw = allowsRaw && (inputCount <= 1 || separate.state == .on)
         for (i, item) in formats.enumerated() where item.singleStream { format.item(at: i)?.isEnabled = raw }
         if !raw && formats[format.indexOfSelectedItem].singleStream { format.selectItem(at: 0) }
@@ -646,14 +670,10 @@ import UniformTypeIdentifiers
     }
 
     /// Freeze the settings while the save panel still owns the password fields.
-    func separateRequests(_ files: [URL], target: URL) -> [CompressionRequest]? {
-        guard inputCount > 1, separate.state == .on else { return nil }
-        let suffix = previousSFX ? "exe" : selected.rawValue
-        return files.map { item in
-            let parent = original.state == .on ? item.deletingLastPathComponent() : target.deletingLastPathComponent()
-            let name = selected.singleStream ? item.lastPathComponent : BatchTaskCoordinator.base([item])
-            return request([item], target: parent.appendingPathComponent(name + "." + suffix))
-        }
+    func separatePlan(_ files: [URL], target: URL) -> SeparateCompressionPlan? {
+        guard separate.isEnabled, separate.state == .on else { return nil }
+        return SeparateCompressionPlan(template: request(files, target: target),
+                                       expandSingleFolder: expandSingleFolder, originalFolders: original.state == .on)
     }
 
     func request(_ files: [URL], target: URL) -> CompressionRequest {

@@ -162,8 +162,8 @@ private enum Job {
                                            inputs: files)
             defer { controls.detach() }
             guard p.runModal() == .OK, let url = p.url else { throw CancellationError() }
-            if let requests = controls.separateRequests(files, target: url) {
-                return requests.map(Job.compress)
+            if let plan = controls.separatePlan(files, target: url) {
+                return try await plan.requests().map(Job.compress)
             }
             let merged = try await Task.detached { try FinderSelection(files, extracting: false, merge: true).files }.value
             return [.compress(controls.request(merged, target: url))]

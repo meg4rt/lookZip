@@ -74,3 +74,57 @@ public struct FinderSelection: Sendable {
         return match.map { dir.appendingPathComponent($0) }
     }
 }
+
+
+/// Snapshot the save-panel settings before leaving the main actor. Enumerate
+/// once before any outputs are written, even if saving inside the input folder.
+public struct SeparateCompressionPlan: Sendable {
+    private let template: CompressionRequest
+    private let expandSingleFolder: Bool
+    private let originalFolders: Bool
+
+    public init(template: CompressionRequest, expandSingleFolder: Bool, originalFolders: Bool) {
+        self.template = template
+        self.expandSingleFolder = expandSingleFolder
+        self.originalFolders = originalFolders
+    }
+
+    public func requests() async throws -> [CompressionRequest] {
+        try Task.checkCancellation()
+        let files: [URL]
+        if expandSingleFolder {
+            guard template.files.count == 1, let folder = template.files.first,
+                  folder.isFileURL, folder.standardizedFileURL.path != "/",
+                  try ArchiveSnapshot.read(folder, follow: false).isDirectory else { throw ArchiveIssue.invalidSelection }
+            let children = try FileManager.default.contentsOfDirectory(at: folder,
+                includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey])
+            files = try children.filter { item in
+                try Task.checkCancellation()
+                if template.filter && ArchiveEntry.junk(item.lastPathComponent) { return false }
+                let info = try item.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey])
+                return info.isSymbolicLink != true && (info.isRegularFile == true || info.isDirectory == true)
+            }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        } else {
+            files = template.files
+        }
+        guard !files.isEmpty else { throw ArchiveIssue.empty }
+        let suffix = template.windowsSFX ? "exe" : template.format.rawValue
+        return try files.map { item in
+            try Task.checkCancellation()
+            let parent: URL
+            if !originalFolders {
+                parent = template.destination.deletingLastPathComponent()
+            } else if expandSingleFolder {
+                parent = URL(fileURLWithPath: template.files[0].path, isDirectory: true)
+            } else {
+                parent = item.deletingLastPathComponent()
+            }
+            let name = item.hasDirectoryPath || template.format.singleStream
+                ? item.lastPathComponent : item.deletingPathExtension().lastPathComponent
+            return CompressionRequest([item], to: parent.appendingPathComponent(name + "." + suffix),
+                level: template.level, filter: template.filter, verify: template.verify, format: template.format,
+                password: template.password, zipEncryption: template.zipEncryption, encryptFilenames: template.encryptFilenames,
+                volumeSize: template.volumeSize, smartVolumes: template.smartVolumes, windowsSFX: template.windowsSFX)
+        }
+    }
+}

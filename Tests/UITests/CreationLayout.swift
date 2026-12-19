@@ -242,14 +242,14 @@ import Testing
     let view = try #require(panel.accessoryView)
     #expect(options.separate.isDescendant(of: view))
     let target = f.url("Archive.zip")
-    #expect(options.separateRequests(inputs, target: target) == nil)
+    #expect(options.separatePlan(inputs, target: target) == nil)
     options.separate.state = .on
     try #require(options.separate.sendAction(options.separate.action, to: options.separate.target))
     #expect(options.original.isDescendant(of: view))
-    let local = try #require(options.separateRequests(inputs, target: target))
+    let local = try await #require(options.separatePlan(inputs, target: target)).requests()
     #expect(local.map { $0.destination.path } == [f.url("first/notes.zip").path, f.url("second/notes.zip").path])
     options.original.state = .off
-    let requests = try #require(options.separateRequests(inputs, target: target))
+    let requests = try await #require(options.separatePlan(inputs, target: target)).requests()
     options.detach()
     let outputs = await BatchTaskCoordinator().compress(requests)
     #expect(outputs.map(\.lastPathComponent) == ["notes.zip", "notes 2.zip"])
@@ -257,5 +257,40 @@ import Testing
         let extracted = try await f.engine.extract(request: .init(.init(url), to: f.root))
         #expect(try Data(contentsOf: extracted.url.appendingPathComponent("notes.txt")) == Data(contentsOf: inputs[i]))
     }
+    #expect(!FileManager.default.fileExists(atPath: target.path))
+}
+
+@MainActor @Test func separateFolderContentsFromSavePanel() async throws {
+    let f = try Fixture()
+    let file = try f.make("inputs/readme.txt", "top-level")
+    let folder = file.deletingLastPathComponent()
+    try f.make("inputs/Photos.2026/one.txt", "nested")
+    try f.make("inputs/.DS_Store")
+    let panel = NSSavePanel()
+    panel.nameFieldStringValue = "inputs.zip"
+    // Use a directory URL without a trailing slash, as returned by some file providers.
+    let inputs = [URL(fileURLWithPath: folder.path, isDirectory: false)]
+    let controls = CreationOptions(panel: panel, enableSevenZip: true, inputs: inputs)
+    defer { controls.detach() }
+    let target = f.url("inputs.zip")
+    let view = try #require(panel.accessoryView)
+    #expect(controls.separate.isDescendant(of: view))
+    #expect(controls.separate.isEnabled)
+    #expect(controls.separatePlan(inputs, target: target) == nil)
+    controls.separate.state = .on
+    try #require(controls.separate.sendAction(controls.separate.action, to: controls.separate.target))
+    let plan = try #require(controls.separatePlan(inputs, target: target))
+    controls.original.state = .on
+    let local = try await #require(controls.separatePlan(inputs, target: target)).requests()
+    #expect(local.map { $0.destination.path } == [f.url("inputs/Photos.2026.zip").path, f.url("inputs/readme.zip").path])
+    controls.detach()
+    let requests = try await plan.requests()
+    let localOutputs = await BatchTaskCoordinator().compress(local)
+    #expect(localOutputs.map(\.path) == local.map { $0.destination.path })
+    #expect(requests.map { $0.destination.lastPathComponent } == ["Photos.2026.zip", "readme.zip"])
+    let results = await BatchTaskCoordinator().compress(requests)
+    try #require(results.count == 2)
+    #expect(try await f.entries(results[0]).map(\.path).contains("Photos.2026/one.txt"))
+    #expect(try await f.entries(results[1]).map(\.path) == ["readme.txt"])
     #expect(!FileManager.default.fileExists(atPath: target.path))
 }

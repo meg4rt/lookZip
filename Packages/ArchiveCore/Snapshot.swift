@@ -259,7 +259,7 @@ public struct SevenZipManifest: Sendable {
 }
 
 extension ArchiveSnapshot {
-    fileprivate var isDirectory: Bool { mode & 0o170000 == 0o040000 }
+    var isDirectory: Bool { mode & 0o170000 == 0o040000 }
     var isRegular: Bool { mode & 0o170000 == 0o100000 }
 
     fileprivate func appendIdentity(to data: inout Data, size: Int64) {
