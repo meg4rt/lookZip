@@ -378,7 +378,7 @@ import UniformTypeIdentifiers
     }
 }
 
-@MainActor final class CreationOptions: NSObject, NSOpenSavePanelDelegate {
+@MainActor final class CreationOptions: NSObject, NSOpenSavePanelDelegate, NSTextFieldDelegate {
     let separate = NSButton(checkboxWithTitle: tr("分别压缩（自动使用各自名称）", "Separate archives using original names"), target: nil, action: nil)
     let original = NSButton(checkboxWithTitle: tr("保存到各自原目录", "Save in original folders"), target: nil, action: nil)
     private let formats: [CreationFormat]
@@ -485,6 +485,7 @@ import UniformTypeIdentifiers
             control.action = #selector(update)
         }
         notice.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        password.delegate = self
         password.placeholderString = tr("密码", "Password")
         confirmation.placeholderString = tr("再次输入密码", "Confirm password")
         level.addItems(withTitles: [tr("快速", "Fast"), tr("标准", "Normal"), tr("最高", "Best")])
@@ -506,9 +507,22 @@ import UniformTypeIdentifiers
         panel.accessoryView = accessory
     }
 
+    private var needsZIPPasswordHint: Bool {
+        selected == .zip && encrypt.state == .on && password.stringValue.utf8.contains { $0 >= 128 }
+    }
+
+    private var showingZIPPasswordHint = false
+
+    func controlTextDidChange(_ notification: Notification) {
+        guard notification.object as? NSSecureTextField === password, panel != nil,
+              showingZIPPasswordHint != needsZIPPasswordHint else { return }
+        layoutOptions(seven: selected == .sevenZip, encrypted: encrypt.state == .on)
+    }
+
     // NSSavePanel observes the accessory frame. Keep the controls out of the
     // panel's own stack layout and size each visible row before resizing the host.
     private func layoutOptions(seven: Bool, encrypted: Bool) {
+        showingZIPPasswordHint = needsZIPPasswordHint
         let inset: CGFloat = 20
         let indent: CGFloat = 22
         let custom = mode != .off && volume.indexOfSelectedItem == presets.count
@@ -555,6 +569,12 @@ import UniformTypeIdentifiers
                          "ZipCrypto is weak. Use only for older apps. File and folder names remain visible.")
                     : tr("仅加密文件内容。无需密码即可查看文件名和目录。",
                          "Only file contents are encrypted. File and folder names remain visible.")
+                if showingZIPPasswordHint {
+                    notice.textColor = .labelColor
+                    notice.stringValue += tr(
+                        "\n部分解压工具可能不识别此密码。跨软件分享时，建议使用由英文字母、数字和半角符号组成的长随机密码。",
+                        "\nSome apps may reject this password. For sharing, use a long random password with ASCII letters, digits and symbols.")
+                }
                 rows.append(notice)
             }
         }

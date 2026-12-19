@@ -4,7 +4,9 @@
 
 LookZip is a native macOS archive manager. Select an archive in Finder and press **Space** to inspect its directory tree with Quick Look. Open it in LookZip to search for a file, extract one folder, or unpack the entire archive. You can also create and verify ZIP and 7z archives.
 
-**1.1.6 native-engine development candidate** · macOS 13+ · Apple Silicon and Intel · English and Simplified Chinese
+**1.1.7 native-engine development candidate** · macOS 13+ · Apple Silicon and Intel · English and Simplified Chinese
+
+- **1.1.7** Check the version on the welcome screen or press **⌘,** to copy the version and build number from Settings. Hover over toolbar icons for shortcuts. The ZIP save panel warns when a password contains non-ASCII characters.
 
 - **1.1.6** Choose Separate archives for a single folder to archive each top-level item. By default the folder stays together.
 
@@ -50,6 +52,8 @@ LookZip is a native macOS archive manager. Select an archive in Finder and press
 
 To protect a ZIP, press **⌘N**, select the files, then turn on **Encrypt with password** in the save panel. AES-256 is the default. Use ZipCrypto only for older apps because it offers weak protection. Both modes leave file and folder names visible. Include at least one nonempty file.
 
+When sharing AES ZIP archives with Keka users, choose a long random ASCII password. In our [interoperability tests](Docs/LookZip与Keka互操作测试.md), Keka 1.6.8 repeatedly prompted for ZIP passwords containing Chinese characters, emoji or accented letters.
+
 Encrypted 7z and common encrypted RAR4/RAR5 samples, selected split archives, including mixed-case RAR volume extensions, and Deflate64 ZIP extraction use the bundled native 7-Zip helper. RAR creation is not supported. Support for individual compression methods varies. LookZip skips links and does not preserve all macOS permissions, ACLs, or extended attributes. Use it for documents and data rather than full system backups.
 
 ### Split archives in the current source build
@@ -68,7 +72,7 @@ A set can contain up to 256 volumes and 100,000 entries. The minimum volume size
 
 ### Native 7-Zip helper
 
-LookZip 1.0.17 uses one bundled C++ helper for 7z creation and verification, encrypted archive reading, split archives, and Deflate64 ZIP extraction. The app does not bundle the 7zz command-line program. Quick Look remains on its lightweight ZIP and libarchive readers. Quick Look prompts you to open unsupported solid RAR archives in LookZip.
+LookZip uses one bundled C++ helper for 7z creation and verification, encrypted archive reading, split archives, and Deflate64 ZIP extraction. The app does not bundle the 7zz command-line program. Quick Look remains on its lightweight ZIP and libarchive readers. Quick Look prompts you to open unsupported solid RAR archives in LookZip.
 
 To create an encrypted 7z, press **⌘N**, select inputs, choose **7z**, enable password protection, and enter the password twice. Filename encryption is on by default. ZIP remains the default. The helper reads source files directly, reports compression and verification progress, and limits encrypted listings by size and entry count.
 

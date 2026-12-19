@@ -3,6 +3,11 @@ import ArchiveCore
 import ArchiveUI
 import SwiftUI
 
+private enum AppVersion {
+    static let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    static let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+}
+
 @main struct LookZipApp: App {
     @NSApplicationDelegateAdaptor(FinderServiceProvider.self) private var services
     @StateObject private var model = Model()
@@ -53,12 +58,16 @@ struct Content: View {
                         model.go((model.parent as NSString).deletingLastPathComponent)
                     } label: {
                         Image(systemName: "chevron.up")
-                    }.disabled(model.parent.isEmpty)
+                    }
+                    .accessibilityLabel(Text(tr("返回上一级", "Go Up One Level")))
+                    .help(tr("返回上一级目录", "Go to the parent folder"))
+                    .disabled(model.parent.isEmpty)
                     Button {
                         model.go("")
                     } label: {
                         Label(url.lastPathComponent, systemImage: "archivebox")
                     }.buttonStyle(.plain).fontWeight(.medium)
+                        .help(tr("返回压缩包根目录", "Go to the archive root"))
                     if !model.parent.isEmpty {
                         Text("/ " + model.parent).foregroundStyle(.secondary).lineLimit(1)
                     }
@@ -123,28 +132,37 @@ struct Content: View {
                     model.choose()
                 } label: {
                     Label(tr("打开", "Open"), systemImage: "folder")
-                }.disabled(model.running)
+                }
+                .help(tr("打开压缩包 (⌘O)", "Open an archive (⌘O)"))
+                .disabled(model.running)
                 Button {
                     model.chooseInputs()
                 } label: {
                     Label(tr("新建压缩包", "New Archive"), systemImage: "plus.square")
-                }.disabled(model.running)
+                }
+                .help(tr("新建压缩包 (⌘N)", "Create a new archive (⌘N)"))
+                .disabled(model.running)
                 if model.source != nil {
                     Button {
                         model.extract(false)
                     } label: {
                         Label(tr("提取选中", "Extract Selection"), systemImage: "arrow.up.doc")
-                    }.disabled(model.selection.isEmpty || model.running)
+                    }
+                    .help(tr("提取选中的文件和文件夹 (⌘E)", "Extract selected files and folders (⌘E)"))
+                    .disabled(model.selection.isEmpty || model.running)
                     Button {
                         model.extract(true)
                     } label: {
                         Label(tr("全部解压", "Extract All"), systemImage: "tray.and.arrow.down")
-                    }.disabled(model.loading || model.running || !model.errorText.isEmpty)
+                    }
+                    .help(tr("解压全部内容 (⇧⌘E)", "Extract everything (⇧⌘E)"))
+                    .disabled(model.loading || model.running || !model.errorText.isEmpty)
                     Button {
                         model.info()
                     } label: {
                         Label(tr("信息", "Info"), systemImage: "info.circle")
                     }
+                    .help(tr("查看压缩包信息 (⌘I)", "Show archive information (⌘I)"))
                 }
             }
         }
@@ -174,7 +192,13 @@ struct Content: View {
     var welcome: some View {
         VStack(spacing: 18) {
             Image(nsImage: NSApplication.shared.applicationIconImage).resizable().frame(width: 96, height: 96)
-            Text("LookZip").font(.system(size: 32, weight: .bold, design: .rounded))
+            VStack(spacing: 4) {
+                Text("LookZip").font(.system(size: 32, weight: .bold, design: .rounded))
+                if let version = AppVersion.name {
+                    Text(tr("版本 \(version)", "Version \(version)"))
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
             Text(tr("在 Finder 中按空格，快速浏览压缩包", "Press Space in Finder to look inside an archive"))
                 .foregroundStyle(.secondary)
             VStack(spacing: 9) {
@@ -232,6 +256,12 @@ struct SettingsView: View {
     @AppStorage("noReveal") var noReveal = false
     var body: some View {
         Form {
+            if let version = AppVersion.name {
+                LabeledContent(tr("LookZip 版本", "LookZip version")) {
+                    Text(verbatim: AppVersion.build.map { "\(version) (\($0))" } ?? version)
+                        .textSelection(.enabled)
+                }
+            }
             Toggle(tr("显示系统冗余文件", "Show macOS metadata"), isOn: $model.showJunk).onChange(of: model.showJunk)
             { value in UserDefaults.standard.set(value, forKey: "showJunk") }
             Toggle(tr("完成后不打开 Finder", "Keep Finder closed after completion"), isOn: $noReveal)

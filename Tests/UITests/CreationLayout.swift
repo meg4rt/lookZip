@@ -88,6 +88,40 @@ import Testing
     #expect(accessory.frame.height == zipHeight)
 }
 
+@MainActor @Test func zipPasswordCompatibilityHintPreservesInput() throws {
+    let panel = NSSavePanel()
+    let options = CreationOptions(panel: panel, enableSevenZip: true)
+    defer { options.detach() }
+    let target = URL(fileURLWithPath: "/tmp/sample.zip")
+    options.encrypt.state = .on
+    options.update()
+    let base = options.notice.stringValue
+    func edit(_ value: String, extension suffix: String = "zip") throws {
+        let destination = target.deletingPathExtension().appendingPathExtension(suffix)
+        options.password.stringValue = value
+        options.confirmation.stringValue = value
+        NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: options.password)
+        try options.panel(panel, validate: destination)
+        #expect(options.request([], target: destination).password?.utf8.elementsEqual(value.utf8) == true)
+    }
+    for key in ["中文", "🍎", "cafe\u{301}"] {
+        try edit(key)
+        #expect(options.notice.stringValue.hasPrefix(base))
+        #expect(options.notice.stringValue != base)
+        #expect(!options.notice.stringValue.contains(key))
+        #expect(options.notice.frame.minY >= 8)
+        try edit("Test-ASCII-123!")
+        #expect(options.notice.stringValue == base)
+    }
+    try edit("中文🍎")
+    options.format.selectItem(at: 1)
+    options.update()
+    options.encryptNames.state = .off
+    options.update()
+    try edit("中文🍎", extension: "7z")
+    #expect(options.notice.stringValue == base)
+}
+
 @MainActor @Test func creationAccessoryLayoutWithoutHelper() throws {
     let panel = NSSavePanel()
     let options = CreationOptions(panel: panel, enableSevenZip: false)

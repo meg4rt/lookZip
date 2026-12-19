@@ -86,6 +86,24 @@ func readLookZipWithOtherTools(method: ZIPEncryption) async throws {
     }
 }
 
+@Test(arguments: ["测试中文", "🍎", "Example-测试-🍎", "café", "cafe\u{301}"])
+func systemTarReadsAESZIPWithUnicodePassword(_ key: String) async throws {
+    let f = try Fixture()
+    let source = try f.make("sample.txt", "Interoperability 测试")
+    let archive = try await f.engine.create(request: .init(
+        [source], to: f.url("archive.zip"), password: key, zipEncryption: .aes256)).url
+    let directory = try ZIPDirectory(archive, .automatic)
+    let record = try #require(try directory.next())
+    try #require(record.entry.isEncrypted && record.encryption == .aes256)
+    let output = try makeReadbackFolder(f, "system")
+    // Foundation.Process can decompose Unicode arguments on macOS. Pass only
+    // ASCII octal escapes through Process, then restore the exact fixture bytes.
+    let octets = key.utf8.map { String(format: "\\0%03o", UInt32($0)) }.joined()
+    let unpack = #"exec /usr/bin/tar --passphrase "$(printf '%b' "$1")" -xf "$2" -C "$3""#
+    try f.run("/bin/sh", ["-c", unpack, "tar-test", octets, archive.path, output.path])
+    #expect(try Data(contentsOf: output.appendingPathComponent("sample.txt")) == Data(contentsOf: source))
+}
+
 private func makeReadbackFolder(_ f: Fixture, _ name: String) throws -> URL {
     let dir = f.url(name)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
