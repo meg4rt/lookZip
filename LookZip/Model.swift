@@ -30,6 +30,8 @@ import UniformTypeIdentifiers
     let windowAnchor = NSView()
     private var pendingDrop: Task<Void, Never>?
     private var savePanel: NSSavePanel?
+    private var batchCoordinator: BatchTaskCoordinator?
+    var presentsTransfer: Bool { running && batchCoordinator == nil }
     private var transferID = UUID()
     private(set) var index: ArchiveIndex?
     private var scan: Task<Void, Never>?, search: Task<Void, Never>?,
@@ -57,6 +59,8 @@ import UniformTypeIdentifiers
         scan = nil
         search = nil
         transferID = UUID()
+        batchCoordinator?.cancelAll()
+        batchCoordinator = nil
         operation?.cancel()
         operation = nil
         running = false
@@ -204,8 +208,7 @@ import UniformTypeIdentifiers
     private func create(_ urls: [URL], in window: NSWindow) {
         guard !running, !urls.isEmpty, savePanel == nil, window.attachedSheet == nil else { return }
         let panel = NSSavePanel()
-        panel.nameFieldStringValue =
-            (urls.count == 1 ? urls[0].deletingPathExtension().lastPathComponent : "Archive") + ".zip"
+        panel.nameFieldStringValue = BatchTaskCoordinator.base(urls) + ".zip"
         let options = CreationOptions(panel: panel, enableSevenZip: engine.capabilities.write.contains("7z"), inputs: urls)
         savePanel = panel
         panel.beginSheetModal(for: window) { [weak self, weak panel] response in
@@ -213,13 +216,40 @@ import UniformTypeIdentifiers
             guard let self, let panel, self.savePanel === panel else { return }
             self.savePanel = nil
             guard response == .OK, let target = panel.url, !self.running else { return }
-            let request = options.request(urls, target: target)
             panel.orderOut(nil)
+            if let requests = options.separateRequests(urls, target: target) {
+                self.startSeparate(requests)
+                return
+            }
+            let request = options.request(urls, target: target)
             self.execute(tr("正在压缩", "Compressing")) { [engine = self.engine] callback in
                 try await engine.create(request: request, progress: callback)
             }
         }
     }
+    private func startSeparate(_ requests: [CompressionRequest]) {
+        let coordinator = BatchTaskCoordinator()
+        batchCoordinator = coordinator
+        running = true
+        status = tr("正在分别压缩…", "Creating separate archives…")
+        let id = UUID()
+        transferID = id
+        operation = Task { [weak self] in
+            let outputs = await coordinator.compress(requests)
+            guard let self, transferID == id else { return }
+            batchCoordinator = nil
+            operation = nil
+            running = false
+            let stopped = Task.isCancelled || coordinator.wasCancelled
+            status = stopped ? tr("已取消", "Cancelled") : tr("已生成 \(outputs.count) 个压缩包", "Created \(outputs.count) archives")
+            if !stopped, !UserDefaults.standard.bool(forKey: "noReveal"),
+               let first = outputs.first,
+               outputs.allSatisfy({ $0.deletingLastPathComponent() == first.deletingLastPathComponent() }) {
+                NSWorkspace.shared.activateFileViewerSelecting(outputs)
+            }
+        }
+    }
+
     func askPassword(opening: Bool = false, retry: Bool = false, uncertain: Bool = false) -> String? {
         let alert = NSAlert()
         alert.messageText = retry ? tr("密码不正确，请重试", "Incorrect password. Try again.")
@@ -279,7 +309,7 @@ import UniformTypeIdentifiers
             }
         }
     }
-    func cancel() { if running { operation?.cancel() } else if loading { close() } }
+    func cancel() { if running { batchCoordinator?.cancelAll(); operation?.cancel() } else if loading { close() } }
     private func execute(
         _ title: String,
         _ action: @escaping @MainActor (@escaping ProgressHandler) async throws -> ArchiveResult
@@ -338,7 +368,6 @@ import UniformTypeIdentifiers
 @MainActor final class CreationOptions: NSObject, NSOpenSavePanelDelegate {
     let separate = NSButton(checkboxWithTitle: tr("分别压缩（自动使用各自名称）", "Separate archives using original names"), target: nil, action: nil)
     let original = NSButton(checkboxWithTitle: tr("保存到各自原目录", "Save in original folders"), target: nil, action: nil)
-    private let batch: Bool
     private let formats: [CreationFormat]
     private let allowsRaw: Bool
     private let inputCount: Int
@@ -390,13 +419,12 @@ import UniformTypeIdentifiers
     private weak var panel: NSSavePanel?
     private var selected: CreationFormat = .zip
 
-    init(panel: NSSavePanel, enableSevenZip: Bool, batch: Bool = false, inputs: [URL] = []) {
+    init(panel: NSSavePanel, enableSevenZip: Bool, inputs: [URL] = []) {
         formats = CreationFormat.allCases.filter { $0 != .sevenZip || enableSevenZip }
         supportsVolumes = enableSevenZip
         inputCount = inputs.count
         originalName = inputs.count == 1 ? inputs.first?.lastPathComponent : nil
         allowsRaw = !inputs.contains { $0.hasDirectoryPath || (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
-        self.batch = batch
         super.init()
         self.panel = panel
         separate.target = self
@@ -474,7 +502,7 @@ import UniformTypeIdentifiers
         hint.preferredMaxLayoutWidth = width
         notice.preferredMaxLayoutWidth = width
         var rows: [NSView] = [header]
-        if batch {
+        if inputCount > 1 {
             rows.append(separate)
             if separate.state == .on { rows.append(original) }
         }
@@ -614,6 +642,17 @@ import UniformTypeIdentifiers
                 throw NSError(domain: "LookZip", code: 1, userInfo: [
                     NSLocalizedDescriptionKey: tr("两次输入的密码不一致。", "The passwords do not match.")])
             }
+        }
+    }
+
+    /// Freeze the settings while the save panel still owns the password fields.
+    func separateRequests(_ files: [URL], target: URL) -> [CompressionRequest]? {
+        guard inputCount > 1, separate.state == .on else { return nil }
+        let suffix = previousSFX ? "exe" : selected.rawValue
+        return files.map { item in
+            let parent = original.state == .on ? item.deletingLastPathComponent() : target.deletingLastPathComponent()
+            let name = selected.singleStream ? item.lastPathComponent : BatchTaskCoordinator.base([item])
+            return request([item], target: parent.appendingPathComponent(name + "." + suffix))
         }
     }
 

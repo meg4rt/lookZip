@@ -229,3 +229,33 @@ import Testing
     #expect(options.request([], target: target).volumeSize == nil)
     #expect(!options.request([], target: target).smartVolumes)
 }
+
+@MainActor @Test func separateCreationFromMainPanel() async throws {
+    let f = try Fixture()
+    let a = try f.make("first/notes.txt", "one")
+    let b = try f.make("second/notes.txt", "two")
+    let inputs = [a,b]
+    let panel = NSSavePanel()
+    panel.nameFieldStringValue = "Archive.zip"
+    let options = CreationOptions(panel: panel, enableSevenZip: true, inputs: inputs)
+    defer { options.detach() }
+    let view = try #require(panel.accessoryView)
+    #expect(options.separate.isDescendant(of: view))
+    let target = f.url("Archive.zip")
+    #expect(options.separateRequests(inputs, target: target) == nil)
+    options.separate.state = .on
+    try #require(options.separate.sendAction(options.separate.action, to: options.separate.target))
+    #expect(options.original.isDescendant(of: view))
+    let local = try #require(options.separateRequests(inputs, target: target))
+    #expect(local.map { $0.destination.path } == [f.url("first/notes.zip").path, f.url("second/notes.zip").path])
+    options.original.state = .off
+    let requests = try #require(options.separateRequests(inputs, target: target))
+    options.detach()
+    let outputs = await BatchTaskCoordinator().compress(requests)
+    #expect(outputs.map(\.lastPathComponent) == ["notes.zip", "notes 2.zip"])
+    for (i,url) in outputs.enumerated() {
+        let extracted = try await f.engine.extract(request: .init(.init(url), to: f.root))
+        #expect(try Data(contentsOf: extracted.url.appendingPathComponent("notes.txt")) == Data(contentsOf: inputs[i]))
+    }
+    #expect(!FileManager.default.fileExists(atPath: target.path))
+}

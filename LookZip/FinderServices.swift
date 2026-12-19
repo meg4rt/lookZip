@@ -59,7 +59,6 @@ private struct BatchOptions {
     var skipExisting = false
     var filter = true
     var reusePassword = false
-    var separate = false
 }
 
 private enum Job {
@@ -80,6 +79,7 @@ private enum Job {
     private var queue = [(FinderAction, [URL])]()
     private var draining = false
     private var cancelled = false
+    var wasCancelled: Bool { cancelled }
     private var current: Task<ArchiveResult, Error>?
     private var generation = UUID()
     private let model = Model(cleanAbandoned: false)
@@ -154,35 +154,27 @@ private enum Job {
             if action == .extract { try chooseDirectory(&options, extract: true) }
             return files.map(Job.extract)
         }
-        options.separate = action.separate
-        let parents = Set(files.map { $0.deletingLastPathComponent().path })
-        var format = action.format
-        var windows = false
-        var settings: CreationOptions?
-        defer { settings?.detach() }
         if action == .compress {
             let p = NSSavePanel()
             p.directoryURL = files[0].deletingLastPathComponent()
             p.nameFieldStringValue = Self.base(files) + ".zip"
             let controls = CreationOptions(panel: p, enableSevenZip: model.engine.capabilities.write.contains("7z"),
-                                           batch: files.count > 1, inputs: files)
-            settings = controls
+                                           inputs: files)
+            defer { controls.detach() }
             guard p.runModal() == .OK, let url = p.url else { throw CancellationError() }
-            format = controls.request(files, target: url).format
-            windows = controls.sfx.state == .on
-            options.separate = controls.separate.state == .on
-            if !options.separate {
-                let merged = try await Task.detached { try FinderSelection(files, extracting: false, merge: true).files }.value
-                return [.compress(controls.request(merged, target: url))]
+            if let requests = controls.separateRequests(files, target: url) {
+                return requests.map(Job.compress)
             }
-            if controls.original.state != .on { options.directory = url.deletingLastPathComponent() }
-        } else if !options.separate && parents.count > 1 {
+            let merged = try await Task.detached { try FinderSelection(files, extracting: false, merge: true).files }.value
+            return [.compress(controls.request(merged, target: url))]
+        }
+        if !action.separate && Set(files.map { $0.deletingLastPathComponent().path }).count > 1 {
             try chooseDirectory(&options, extract: false)
         }
-        return (options.separate ? files.map { [$0] } : [files]).map { group in
+        return (action.separate ? files.map { [$0] } : [files]).map { group in
             let dir = options.directory ?? group[0].deletingLastPathComponent()
-            let target = dir.appendingPathComponent((format.singleStream ? group[0].lastPathComponent : Self.base(group)) + "." + (windows ? "exe" : format.rawValue))
-            return .compress(settings?.request(group, target: target) ?? CompressionRequest(group, to: target, format: format))
+            let target = dir.appendingPathComponent(Self.base(group) + "." + action.format.rawValue)
+            return .compress(CompressionRequest(group, to: target, format: action.format))
         }
     }
 
@@ -227,7 +219,26 @@ private enum Job {
         }
     }
 
+    func compress(_ requests: [CompressionRequest]) async -> [URL] {
+        await execute(requests.map(Job.compress), options: BatchOptions(), extracting: false, ignored: 0)
+    }
+
     private func run(_ action: FinderAction, _ urls: [URL]) async {
+        do {
+            let selection = try await Task.detached {
+                try FinderSelection(urls, extracting: action.extracting, merge: action == .zip || action == .seven)
+            }.value
+            guard !selection.files.isEmpty else { throw ArchiveIssue.noExtractableItems }
+            var options = BatchOptions()
+            let pending = try await jobs(action, selection.files, &options)
+            _ = await execute(pending, options: options, extracting: action.extracting, ignored: selection.skipped)
+        } catch is CancellationError {} catch { NSAlert(error: error).runModal() }
+    }
+
+    private func execute(_ jobs: [Job], options: BatchOptions, extracting: Bool, ignored: Int) async -> [URL] {
+        guard !Task.isCancelled else { return [] }
+        var pending = jobs
+        var outputs = [URL]()
         cancelled = false
         defer {
             generation = UUID()
@@ -236,56 +247,53 @@ private enum Job {
             window?.contentView = nil
             window = nil
         }
-        do {
-            let selection = try await Task.detached {
-                try FinderSelection(urls, extracting: action.extracting, merge: action == .zip || action == .seven)
-            }.value
-            guard !selection.files.isEmpty else { throw ArchiveIssue.noExtractableItems }
-            var options = BatchOptions()
-            var pending = try await jobs(action, selection.files, &options)
-            let delay = Task {
-                try await Task.sleep(for: .milliseconds(500))
-                if !Task.isCancelled { show() }
-            }
-            defer { delay.cancel() }
-            if pending.count > 1 { show() }
-            var skipped = selection.skipped
-            repeat {
-                var failures = [Job](), messages = [String]()
-                for (i, job) in pending.enumerated() {
-                    if cancelled { return }
-                    title = "\(i + 1) / \(pending.count)    " + job.name
-                    detail = action.extracting ? tr("正在解压", "Extracting") : tr("正在压缩", "Compressing")
-                    progress = nil
-                    let token = UUID()
-                    generation = token
-                    let task = Task { try await perform(job, options, token) }
-                    current = task
-                    do { skipped += try await task.value.skipped }
-                    catch is CancellationError { skipped += 1 }
-                    catch ArchiveIssue.conflict { skipped += 1 }
-                    catch {
-                        failures.append(job)
-                        messages.append(job.name + " · " + error.localizedDescription)
-                    }
-                    generation = UUID()
-                    current = nil
+        let delay = Task {
+            try await Task.sleep(for: .milliseconds(500))
+            if !Task.isCancelled { show() }
+        }
+        defer { delay.cancel() }
+        if pending.count > 1 { show() }
+        var skipped = ignored
+        repeat {
+            var failures = [Job](), messages = [String]()
+            for (i, job) in pending.enumerated() {
+                if cancelled { return outputs }
+                title = "\(i + 1) / \(pending.count)    " + job.name
+                detail = extracting ? tr("正在解压", "Extracting") : tr("正在压缩", "Compressing")
+                progress = nil
+                let token = UUID()
+                generation = token
+                let task = Task { try await perform(job, options, token) }
+                current = task
+                do {
+                    let result = try await task.value
+                    outputs.append(result.url)
+                    skipped += result.skipped
                 }
-                if cancelled || (failures.isEmpty && skipped == 0) { return }
-                delay.cancel()
-                window?.orderOut(nil)
-                let a = NSAlert()
-                a.messageText = tr("失败 \(failures.count) 项，跳过 \(skipped) 项", "Failed \(failures.count), skipped \(skipped)")
-                a.informativeText = messages.prefix(8).joined(separator: "\n")
-                a.addButton(withTitle: tr("关闭", "Close"))
-                if !failures.isEmpty { a.addButton(withTitle: tr("重试失败项", "Retry Failed")) }
-                guard a.runModal() == .alertSecondButtonReturn else { return }
-                pending = failures
-                skipped = 0
-                show()
-                window?.makeKeyAndOrderFront(nil)
-            } while !pending.isEmpty
-        } catch is CancellationError {} catch { NSAlert(error: error).runModal() }
+                catch is CancellationError { skipped += 1 }
+                catch ArchiveIssue.conflict { skipped += 1 }
+                catch {
+                    failures.append(job)
+                    messages.append(job.name + " · " + error.localizedDescription)
+                }
+                generation = UUID()
+                current = nil
+            }
+            if cancelled || (failures.isEmpty && skipped == 0) { return outputs }
+            delay.cancel()
+            window?.orderOut(nil)
+            let a = NSAlert()
+            a.messageText = tr("失败 \(failures.count) 项，跳过 \(skipped) 项", "Failed \(failures.count), skipped \(skipped)")
+            a.informativeText = messages.prefix(8).joined(separator: "\n")
+            a.addButton(withTitle: tr("关闭", "Close"))
+            if !failures.isEmpty { a.addButton(withTitle: tr("重试失败项", "Retry Failed")) }
+            guard a.runModal() == .alertSecondButtonReturn else { return outputs }
+            pending = failures
+            skipped = 0
+            show()
+            window?.makeKeyAndOrderFront(nil)
+        } while !pending.isEmpty
+        return outputs
     }
 }
 

@@ -167,7 +167,9 @@ struct Content: View {
             }
         }
         .onExitCommand { model.cancel() }
-        .sheet(isPresented: $model.running) { Transfer(model: model).interactiveDismissDisabled() }
+        .sheet(isPresented: Binding(get: { model.presentsTransfer }, set: { _ in })) {
+            Transfer(model: model).interactiveDismissDisabled()
+        }
     }
     var welcome: some View {
         VStack(spacing: 18) {
